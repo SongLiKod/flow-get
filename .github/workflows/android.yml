@@ -1,0 +1,24 @@
+name: Android CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest
+      - name: Assemble Debug
+        run: ./gradlew assembleDebug
+      - name: License check hint
+        run: |
+          echo "依赖许可证登记见 docs/tech/licenses.md；CI 应禁止 GPL/AGPL 依赖"
+          grep -R "GPL" app/build.gradle.kts && exit 1 || true

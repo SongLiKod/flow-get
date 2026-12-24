@@ -1,0 +1,208 @@
+package com.flowget.app.core.sniffer
+
+import android.net.Uri
+import com.flowget.app.core.common.ErrorCode
+import com.flowget.app.core.common.FeatureFlags
+import com.flowget.app.core.common.FlowResult
+import com.flowget.app.core.common.FLog
+import com.flowget.app.core.network.HttpClientFactory
+import com.flowget.app.core.network.RequestDecorator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+
+data class ShortVideoResult(
+    val platform: String,
+    val title: String,
+    val author: String = "",
+    val coverUrl: String = "",
+    val sourcePageUrl: String,
+    val qualities: List<MediaQuality>,
+    val audioUrls: List<String> = emptyList(),
+    val watermarkFree: Boolean = false
+)
+
+interface ShortVideoAdapter {
+    val id: String
+    val platform: String
+    val version: String
+    val domains: List<String>
+    fun matches(host: String): Boolean
+    suspend fun parse(url: String, html: String): ShortVideoResult?
+}
+
+/** 通用解析器：分享页 og 标签 / JSON 内嵌 play_addr / video_url 等，平台适配器失败后的统一兜底。 */
+open class GenericPageAdapter(
+    override val id: String,
+    override val platform: String,
+    override val version: String = "1.0",
+    override val domains: List<String> = emptyList()
+) : ShortVideoAdapter {
+    override fun matches(host: String): Boolean = domains.any { host.equals(it, true) || host.endsWith(".$it", true) }
+
+    override suspend fun parse(url: String, html: String): ShortVideoResult? {
+        val unescaped = html.replace("\\u0026", "&").replace("\\/", "/").replace("\\\"", "\"")
+        val title = meta(unescaped, "og:title") ?: Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE).find(unescaped)?.groupValues?.get(1)?.trim() ?: ""
+        val cover = meta(unescaped, "og:image") ?: Regex("\"cover\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1)?.replace("\\u0026", "&") ?: ""
+        val author = Regex("\"nickname\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1)
+            ?: Regex("\"author\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1) ?: ""
+        val videos = LinkedHashSet<String>()
+        // JSON 数组 url_list 中的媒体地址
+        Regex("\"url_list\"\\s*:\\s*\\[([^\\]]+)\\]").findAll(unescaped).forEach { m ->
+            Regex("\"(https?://[^\"]+)\"").findAll(m.groupValues[1]).forEach { u ->
+                val link = u.groupValues[1].replace("\\u0026", "&")
+                if (looksVideo(link)) videos.add(link)
+            }
+        }
+        listOf("play_addr", "download_addr", "playApi", "video_url", "videoUrl", "playUrl", "origin_url", "main_url").forEach { key ->
+            Regex("\"$key\"\\s*:\\s*\"(https?://[^\"]+)\"").findAll(unescaped).forEach { m ->
+                val link = m.groupValues[1].replace("\\u0026", "&")
+                if (looksVideo(link)) videos.add(link)
+            }
+        }
+        Regex("https?://[^\"'\\s<>]+?\\.(?:mp4|m3u8)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE).findAll(unescaped).forEach {
+            videos.add(it.value.replace("\\u0026", "&"))
+        }
+        meta(unescaped, "og:video")?.let { if (looksVideo(it)) videos.add(it) }
+        Regex("<video[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).findAll(unescaped).forEach {
+            if (looksVideo(it.groupValues[1])) videos.add(it.groupValues[1])
+        }
+        val audio = LinkedHashSet<String>()
+        Regex("https?://[^\"'\\s<>]+?\\.(?:mp3|m4a|aac)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { audio.add(it.value) }
+        if (videos.isEmpty()) return null
+        val ordered = videos.sortedWith(compareByDescending<String> { it.contains(".mp4", true) }.thenBy { it.length })
+        val qualities = ordered.mapIndexed { i, link ->
+            MediaQuality(
+                id = "${id}_$i", label = if (i == 0) "无水印/原画质（优先）" else "候选清晰度 ${i + 1}",
+                url = link, format = if (link.contains(".m3u8", true)) "m3u8" else "mp4",
+                mimeType = if (link.contains(".m3u8", true)) "application/vnd.apple.mpegurl" else "video/mp4"
+            )
+        }
+        return ShortVideoResult(
+            platform = platform, title = title.ifBlank { "短视频" }, author = author,
+            coverUrl = cover, sourcePageUrl = url, qualities = qualities, audioUrls = audio.toList(),
+            watermarkFree = unescaped.contains("play_addr") || ordered.any { it.contains("play", true) && !it.contains("watermark", true) }
+        )
+    }
+
+    private fun meta(html: String, property: String): String? {
+        val patterns = listOf(
+            "<meta[^>]+(?:property|name|itemprop)=[\"']$property[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name|itemprop)=[\"']$property[\"']"
+        )
+        patterns.forEach { p -> Regex(p, RegexOption.IGNORE_CASE).find(html)?.let { return it.groupValues[1].replace("&amp;", "&") } }
+        return null
+    }
+
+    private fun looksVideo(u: String): Boolean = (u.contains(".mp4", true) || u.contains(".m3u8", true) || u.contains("/video/", true) || u.contains("video_id", true)) && !u.contains(".js", true)
+}
+
+object AdapterRegistry {
+    private val adapters: MutableList<ShortVideoAdapter> = mutableListOf(
+        GenericPageAdapter("douyin", "抖音", "1.2", listOf("douyin.com", "iesdouyin.com")),
+        GenericPageAdapter("kuaishou", "快手", "1.1", listOf("kuaishou.com", "chenzhongtech.com", "gifshow.com")),
+        GenericPageAdapter("wechat_channels", "微信视频号", "1.0", listOf("channels.weixin.qq.com", "finder.video.qq.com", "weixin.qq.com")),
+        GenericPageAdapter("xiaohongshu", "小红书", "1.0", listOf("xiaohongshu.com", "xhslink.com")),
+        GenericPageAdapter("bilibili", "哔哩哔哩", "1.0", listOf("bilibili.com", "b23.tv")),
+        GenericPageAdapter("general", "通用短视频", "1.0", emptyList())
+    )
+    fun list(): List<ShortVideoAdapter> = adapters.toList()
+    fun adapterFor(host: String): ShortVideoAdapter? = adapters.firstOrNull { it.id != "general" && it.matches(host) } ?: adapters.firstOrNull { it.id == "general" }
+    fun addOrReplace(adapter: ShortVideoAdapter) {
+        adapters.removeAll { it.id == adapter.id }
+        adapters.add(adapter)
+    }
+}
+
+/** 短视频链接解析：分享文案提取 URL、短链跳转追踪、平台适配器插件化、失败可降级嗅探/录制。 */
+class ShortVideoParser {
+    private val client = HttpClientFactory.create(connectTimeoutSec = 15, readTimeoutSec = 25)
+
+    fun extractUrl(shareText: String): String? {
+        val regex = Regex("https?://[^\\s<>\"'，。；、）)]+", RegexOption.IGNORE_CASE)
+        return regex.findAll(shareText).map { it.value.trimEnd('.', ',', ';') }.firstOrNull { it.isNotBlank() }
+    }
+
+    suspend fun parse(shareTextOrUrl: String): FlowResult<ShortVideoResult> = withContext(Dispatchers.IO) {
+        if (!FeatureFlags.shortVideoAdaptersEnabled) return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "短视频解析已在特性开关中关闭")
+        val rawUrl = extractUrl(shareTextOrUrl) ?: return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "未找到有效的分享链接")
+        try {
+            var current = rawUrl
+            var html = ""
+            var finalUrl = rawUrl
+            // 跟踪短链重定向（最多 5 次）
+            for (i in 0 until 5) {
+                val req = RequestDecorator.decorate(Request.Builder().url(current).get(), current).build()
+                client.newCall(req).execute().use { resp ->
+                    finalUrl = resp.request.url.toString()
+                    if (resp.isRedirect) {
+                        val loc = resp.header("Location")
+                        if (!loc.isNullOrBlank()) { current = java.net.URI(current).resolve(loc).toString(); return@use }
+                    }
+                    html = resp.body?.string().orEmpty()
+                    return@use
+                }
+                if (html.isNotEmpty()) break
+            }
+            val host = Uri.parse(finalUrl).host.orEmpty()
+            val adapter = AdapterRegistry.adapterFor(host) ?: AdapterRegistry.list().first()
+            val result = adapter.parse(finalUrl, html)
+            if (result != null) {
+                FlowResult.Success(result)
+            } else {
+                FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "平台页面结构可能已变化（${adapter.platform} v${adapter.version}），未解析到可播放直链；可回退到普通媒体嗅探或录制兜底")
+            }
+        } catch (e: Exception) {
+            FLog.w("SHORT", "parse failed: ${e.message}")
+            FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, e.message ?: "解析失败，可回退到普通媒体嗅探或录制兜底")
+        }
+    }
+}
+
+/** AIGC 生成产物提取：识别原画质图片/视频地址。 */
+data class AigcAsset(val url: String, val type: String, val title: String = "", val originalUrl: String = "")
+
+object AigcExtractor {
+    private val imageExt = Regex("\\.(png|jpg|jpeg|webp|avif)(\\?|$)", RegexOption.IGNORE_CASE)
+    private val videoExt = Regex("\\.(mp4|webm|mov)(\\?|$)", RegexOption.IGNORE_CASE)
+
+    fun extractFromHtml(pageUrl: String, html: String): List<AigcAsset> {
+        if (!FeatureFlags.aigcExtractorEnabled) return emptyList()
+        val unescaped = html.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&")
+        val out = LinkedHashMap<String, AigcAsset>()
+        fun add(raw: String, type: String, title: String = "") {
+            val url = raw.trim().trim('"', '\'')
+            if (!url.startsWith("http") || url.startsWith("data:")) return
+            if (url.contains("avatar", true) || url.contains("icon", true) || url.contains("logo", true)) return
+            val clean = stripResize(url)
+            out.putIfAbsent(clean, AigcAsset(url = clean, type = type, title = title.ifBlank { "AI 生成${if (type == "VIDEO") "视频" else "图片"}" }, originalUrl = clean))
+        }
+        Regex("<meta[^>]+(?:property|name)=[\"']og:(image|video)[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { m ->
+            add(m.groupValues[2], if (m.groupValues[1] == "video") "VIDEO" else "IMAGE")
+        }
+        Regex("<img[^>]+(?:data-original|data-src|src)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { m ->
+            val u = m.groupValues[1]
+            if (imageExt.containsMatchIn(u)) add(u, "IMAGE")
+        }
+        Regex("https?://[^\"'\\s<>]+?\\.(?:png|jpg|jpeg|webp|avif|mp4|webm|mov)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { m ->
+            val u = m.value
+            when {
+                videoExt.containsMatchIn(u) -> add(u, "VIDEO")
+                imageExt.containsMatchIn(u) -> add(u, "IMAGE")
+            }
+        }
+        return out.values.take(100)
+    }
+
+    private fun stripResize(url: String): String {
+        val patterns = listOf(
+            Regex("([?&])(?:x-oss-process|imageView2|imageMogr2|resize|width|height|w|h)=[^&#]*", RegexOption.IGNORE_CASE),
+            Regex("@![^?]*$")
+        )
+        var result = url
+        patterns.forEach { p -> result = p.replace(result) { if (it.groupValues.size > 1) it.groupValues[1] else "" } }
+        return result.trimEnd('?', '&')
+    }
+
+    fun isAigcHost(host: String): Boolean = listOf("doubao.com", "jimeng.jianying.com", "dreamina.capcut.com", "midjourney.com", "yiyan.baidu.com", "tongyi.aliyun.com", "kimi.moonshot.cn").any { host.contains(it, true) }
+}

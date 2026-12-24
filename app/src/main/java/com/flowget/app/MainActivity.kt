@@ -1,0 +1,427 @@
+package com.flowget.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.flowget.app.core.common.FlowResult
+import com.flowget.app.core.download.DownloadRequest
+import com.flowget.app.core.download.TaskType
+import com.flowget.app.core.file.FileOpener
+import com.flowget.app.core.netdisk.NetdiskRecognizer
+import com.flowget.app.core.sniffer.AdapterRegistry
+import com.flowget.app.core.task.IntentLinkParser
+import com.flowget.app.feature.browser.BrowserScreen
+import com.flowget.app.feature.browser.NetdiskScreen
+import com.flowget.app.feature.browser.RssScreen
+import com.flowget.app.feature.browser.ShortVideoScreen
+import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.feature.files.LibraryScreen
+import com.flowget.app.feature.player.PlayerScreen
+import com.flowget.app.feature.search.SearchScreen
+import com.flowget.app.feature.settings.OnboardingScreen
+import com.flowget.app.feature.settings.SettingsScreen
+import com.flowget.app.feature.task.HomeScreen
+import com.flowget.app.feature.task.TaskDetailScreen
+import com.flowget.app.feature.task.TorrentPreviewDialog
+import com.flowget.app.ui.theme.FlowgetTheme
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private var pendingRoute by mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleIntent(intent)
+        setContent {
+            val vm: MainViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+            val settings by vm.settings.collectAsState()
+            val darkTheme = when (settings.theme) {
+                "dark" -> true
+                "light" -> false
+                else -> androidx.compose.foundation.isSystemInDarkTheme()
+            }
+            val density = LocalDensity.current
+            FlowgetTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalDensity provides Density(density.density, (density.fontScale * settings.fontScale).coerceIn(0.7f, 1.6f))
+                ) {
+                    AppRoot(
+                        vm = vm,
+                        pendingRoute = pendingRoute,
+                        onRouteConsumed = { pendingRoute = null }
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val container = (application as FlowgetApp).container
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val data = intent.dataString
+                if (!data.isNullOrBlank()) dispatchLink(container, data, intent.type)
+            }
+            Intent.ACTION_SEND -> {
+                val stream = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                val mime = intent.type.orEmpty()
+                if (stream != null && (mime.contains("torrent", true) || mime == "application/octet-stream" || stream.toString().contains(".torrent", true) || intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) != null)) {
+                    try {
+                        val bytes = contentResolver.openInputStream(stream)?.use { it.readBytes() }
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            var name = "share_${System.currentTimeMillis()}.torrent"
+                            try {
+                                contentResolver.query(stream, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                    if (c.moveToFirst()) name = c.getString(0) ?: name
+                                }
+                            } catch (_: Throwable) { }
+                            container.pendingTorrentShare.tryEmit(bytes to name)
+                            pendingRoute = "home"
+                            return
+                        }
+                    } catch (_: Throwable) { }
+                }
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                if (!text.isNullOrBlank()) {
+                    if (dispatchLink(container, text, mime)) return
+                    container.appScope.launch {
+                        val links = IntentLinkParser.extractLinks(text)
+                        links.forEach { link -> container.engine.enqueue(DownloadRequest(url = link)) }
+                    }
+                    pendingRoute = "home"
+                }
+            }
+        }
+        if (intent.getBooleanExtra("open_add", false)) {
+            container.pendingAddLink.value = ""
+            pendingRoute = "home"
+        }
+        intent.getStringExtra("taskId")?.let { id ->
+            if (id.isNotBlank()) {
+                pendingRoute = "task/$id"
+                return
+            }
+        }
+        intent.getStringExtra("play_task")?.let { id ->
+            if (id.isNotBlank()) {
+                pendingRoute = "player?taskId=${Uri.encode(id)}"
+                return
+            }
+        }
+        intent.getStringExtra("open_path")?.let { path ->
+            if (path.isNotBlank()) {
+                val f = File(path)
+                if (f.exists()) FileOpener.open(this, f)
+            }
+        }
+    }
+
+    /** 处理分享/外链：网盘 -> 网盘页；短视频 -> 短视频页；其他 -> 首页添加任务弹层。返回是否已定向路由。 */
+    private fun dispatchLink(container: AppContainer, raw: String, mime: String?): Boolean {
+        val text = raw.trim()
+        if (text.isBlank()) return false
+        val newIntent = Intent(this, MainActivity::class.java)
+        if (NetdiskRecognizer.recognize(text) is FlowResult.Success) {
+            container.appScope.launch { container.pendingNetdiskText.value = text }
+            pendingRoute = "netdisk"
+            return true
+        }
+        val host = try { Uri.parse(text).host.orEmpty() } catch (_: Throwable) { "" }
+        if (AdapterRegistry.list().any { it.id != "general" && it.domains.any { d -> host.contains(d, true) } } || listOf("douyin.com", "kuaishou.com", "xiaohongshu.com", "bilibili.com", "b23.tv", "channels.weixin.qq.com").any { text.contains(it, true) }) {
+            container.appScope.launch { container.pendingShortVideoText.value = text }
+            pendingRoute = "shorts"
+            return true
+        }
+        if (text.startsWith("http", true) || text.startsWith("ftp://", true) || text.startsWith("magnet:", true)) {
+            container.appScope.launch {
+                val links = IntentLinkParser.extractLinks(text)
+                if (links.size == 1) {
+                    container.pendingAddLink.value = links.first()
+                } else {
+                    container.pendingAddLink.value = text
+                }
+            }
+            pendingRoute = "home"
+            return true
+        }
+        return false
+    }
+}
+
+private data class BottomItem(val route: String, val label: String, val icon: ImageVector)
+
+private val BOTTOM_ITEMS = listOf(
+    BottomItem("home", "任务", Icons.Default.Download),
+    BottomItem("browser", "浏览器", Icons.Default.Public),
+    BottomItem("search", "搜索", Icons.Default.Search),
+    BottomItem("library", "媒体", Icons.Default.Folder),
+    BottomItem("settings", "设置", Icons.Default.Settings)
+)
+
+@Composable
+private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val settings by vm.settings.collectAsState()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val onboardingDone = settings.onboardingDone && settings.privacyAccepted
+
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    LaunchedEffect(Unit) {
+        vm.messages.collectLatest { msg ->
+            try { snackbarHostState.showSnackbar(msg) } catch (_: Throwable) { }
+        }
+    }
+    var torrentImport by remember { mutableStateOf<MainViewModel.TorrentImport?>(null) }
+    LaunchedEffect(Unit) {
+        vm.pendingTorrentPreview.collectLatest { torrentImport = it }
+    }
+    LaunchedEffect(Unit) {
+        vm.container.pendingTorrentShare.collectLatest { (bytes, name) -> vm.prepareTorrent(bytes, name) }
+    }
+    LaunchedEffect(pendingRoute) {
+        val route = pendingRoute ?: return@LaunchedEffect
+        onRouteConsumed()
+        kotlinx.coroutines.delay(120)
+        try { navController.navigate(route) { launchSingleTop = true } } catch (_: Throwable) { }
+    }
+    LaunchedEffect(onboardingDone) {
+        if (onboardingDone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try { notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) } catch (_: Throwable) { }
+        }
+    }
+
+    if (!onboardingDone) {
+        OnboardingScreen(vm = vm, onDone = { })
+        return
+    }
+
+    val showBottom = currentRoute in BOTTOM_ITEMS.map { it.route }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = {
+                SnackbarHost(
+                    snackbarHostState,
+                    modifier = Modifier.padding(bottom = if (showBottom) 92.dp else 4.dp, start = 12.dp, end = 12.dp)
+                )
+            }
+        ) { padding ->
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                NavHost(
+                    navController = navController,
+                    startDestination = "home",
+                    modifier = Modifier.fillMaxSize().padding(bottom = if (showBottom) 84.dp else 0.dp)
+                ) {
+                    composable("home") {
+                        HomeScreen(
+                            vm = vm,
+                            onOpenTask = { navController.navigate("task/$it") },
+                            onOpenPlayer = { navController.navigate("player?taskId=${Uri.encode(it)}") },
+                            onOpenNetdisk = { navController.navigate("netdisk") },
+                            onOpenShortVideo = { text -> vm.openShortVideo(text); navController.navigate("shorts") },
+                            onOpenRss = { navController.navigate("rss") },
+                            onOpenSettings = { navController.navigate("settings") }
+                        )
+                    }
+                    composable("browser") {
+                        BrowserScreen(
+                            vm = vm,
+                            onOpenShortVideo = { text -> vm.openShortVideo(text); navController.navigate("shorts") },
+                            onOpenNetdisk = { text -> vm.openNetdisk(text); navController.navigate("netdisk") }
+                        )
+                    }
+                    composable("search") {
+                        SearchScreen(
+                            vm = vm,
+                            onOpenBrowser = { url -> vm.openInBrowser(url); navController.navigate("browser") },
+                            onOpenNetdisk = { text -> vm.openNetdisk(text); navController.navigate("netdisk") },
+                            onOpenPlayerPath = { path, title -> navController.navigate("player?path=${Uri.encode(path)}&title=${Uri.encode(title)}") }
+                        )
+                    }
+                    composable("library") {
+                        LibraryScreen(vm = vm, onOpenPlayerPath = { path, title -> navController.navigate("player?path=${Uri.encode(path)}&title=${Uri.encode(title)}") })
+                    }
+                    composable("settings") {
+                        SettingsScreen(
+                            vm = vm,
+                            onOpenNetdisk = { navController.navigate("netdisk") },
+                            onOpenShortVideo = { vm.openShortVideo(""); navController.navigate("shorts") },
+                            onOpenRss = { navController.navigate("rss") }
+                        )
+                    }
+                    composable("task/{taskId}", arguments = listOf(navArgument("taskId") { type = NavType.StringType })) { entry ->
+                        val taskId = entry.arguments?.getString("taskId").orEmpty()
+                        TaskDetailScreen(vm = vm, taskId = taskId, onBack = { navController.popBackStack() }, onPlay = { navController.navigate("player?taskId=${Uri.encode(it)}") })
+                    }
+                    composable(
+                        "player?taskId={taskId}&path={path}&title={title}",
+                        arguments = listOf(
+                            navArgument("taskId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                            navArgument("path") { type = NavType.StringType; nullable = true; defaultValue = null },
+                            navArgument("title") { type = NavType.StringType; nullable = true; defaultValue = null }
+                        )
+                    ) { entry ->
+                        PlayerScreen(
+                            vm = vm,
+                            taskId = entry.arguments?.getString("taskId"),
+                            path = entry.arguments?.getString("path"),
+                            titleArg = entry.arguments?.getString("title"),
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable("netdisk") {
+                        NetdiskScreen(vm = vm, onBack = { navController.popBackStack() }, onOpenOfficial = { url -> vm.openInBrowser(url); navController.navigate("browser") })
+                    }
+                    composable("shorts") {
+                        ShortVideoScreen(vm = vm, onBack = { navController.popBackStack() }, onOpenBrowser = { url -> vm.openInBrowser(url); navController.navigate("browser") })
+                    }
+                    composable("rss") {
+                        RssScreen(vm = vm, onBack = { navController.popBackStack() })
+                    }
+                }
+                if (showBottom) {
+                    IosFloatingTabBar(
+                        currentRoute = currentRoute.orEmpty(),
+                        onSelect = { route ->
+                            if (currentRoute != route) {
+                                navController.navigate(route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 22.dp).padding(bottom = 10.dp)
+                    )
+                }
+            }
+        }
+        torrentImport?.let { imp ->
+            TorrentPreviewDialog(vm = vm, import = imp, onDismiss = { torrentImport = null }, onAdded = { torrentImport = null; navController.navigate("home") { launchSingleTop = true } })
+        }
+    }
+}
+
+
+@Composable
+private fun IosFloatingTabBar(
+    currentRoute: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().height(64.dp).shadow(14.dp, RoundedCornerShape(32.dp), clip = false),
+        shape = RoundedCornerShape(32.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BOTTOM_ITEMS.forEach { item ->
+                val selected = currentRoute == item.route
+                val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.11f) else Color.Transparent)
+                        .clickable { onSelect(item.route) }
+                        .padding(vertical = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(item.icon, contentDescription = item.label, tint = tint, modifier = Modifier.width(23.dp).height(23.dp))
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        item.label,
+                        color = tint,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}

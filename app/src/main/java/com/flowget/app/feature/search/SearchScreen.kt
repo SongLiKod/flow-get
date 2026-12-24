@@ -1,0 +1,724 @@
+package com.flowget.app.feature.search
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ImageSearch
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Divider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.flowget.app.core.common.FlowResult
+import com.flowget.app.core.common.Formatters
+import com.flowget.app.core.download.DownloadRequest
+import com.flowget.app.core.download.TaskType
+import com.flowget.app.core.netdisk.NetdiskRecognizer
+import com.flowget.app.core.search.ImageSearchResponse
+import com.flowget.app.core.search.ImageSearchResult
+import com.flowget.app.core.search.ResultType
+import com.flowget.app.core.search.SearchFilter
+import com.flowget.app.core.search.SearchItem
+import com.flowget.app.core.search.SearchResponse
+import com.flowget.app.data.db.SearchFavoriteEntity
+import com.flowget.app.data.db.SearchSourceEntity
+import com.flowget.app.feature.common.FlowTopBar
+import com.flowget.app.feature.common.InfoBanner
+import com.flowget.app.feature.common.IosLargeTitle
+import com.flowget.app.feature.common.IosSearchField
+import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.feature.common.SectionCard
+import com.flowget.app.feature.common.SelectChip
+import com.flowget.app.feature.common.TagBadge
+import kotlinx.coroutines.launch
+import java.io.File
+
+private val SEARCH_TABS = listOf("全网搜索", "以图搜源", "源管理", "历史收藏")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchScreen(
+    vm: MainViewModel,
+    onOpenBrowser: (String) -> Unit,
+    onOpenNetdisk: (String) -> Unit,
+    onOpenPlayerPath: (String, String) -> Unit
+) {
+    var tab by remember { mutableStateOf(0) }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            IosLargeTitle(
+                title = "搜索",
+                subtitle = "内置多引擎网页搜索 · 聚合 · 以图搜源 · 自配扩展源"
+            )
+        }
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SEARCH_TABS.forEachIndexed { idx, label ->
+                    SelectChip(label, tab == idx) { tab = idx }
+                }
+            }
+            when (tab) {
+                0 -> AggregateSearchTab(vm, onOpenBrowser, onOpenNetdisk)
+                1 -> ImageSearchTab(vm, onOpenBrowser, onOpenNetdisk, onOpenPlayerPath)
+                2 -> SourceManagerTab(vm)
+                3 -> HistoryFavoritesTab(vm) { keyword -> tab = 0; vm.pendingSearchKeyword.value = keyword }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Unit, onOpenNetdisk: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val settings by vm.settings.collectAsState()
+    val sources by remember { vm.db.searchDao().observeSources() }.collectAsState(initial = emptyList())
+    val history by remember { vm.db.searchDao().observeHistory() }.collectAsState(initial = emptyList())
+    val pendingKeyword by vm.pendingSearchKeyword.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var response by remember { mutableStateOf<SearchResponse?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var typeFilter by remember { mutableStateOf<Set<ResultType>>(emptySet()) }
+    var fileType by remember { mutableStateOf("ALL") }
+    var sizePreset by remember { mutableStateOf("ANY") }
+    var timePreset by remember { mutableStateOf(0) }
+    var sortBy by remember { mutableStateOf("RELEVANCE") }
+
+    fun runSearch(keyword: String) {
+        val q = keyword.trim()
+        if (q.isBlank()) return
+        query = q
+        scope.launch {
+            searching = true; error = null
+            vm.container.searchManager.addHistory(q)
+            val filter = SearchFilter(
+                fileTypes = if (fileType == "ALL") emptySet() else setOf(fileType),
+                minSize = when (sizePreset) { "S" -> 100L * 1024 * 1024; "M" -> 1024L * 1024 * 1024; else -> 0 },
+                maxSize = when (sizePreset) { "S" -> 100L * 1024 * 1024; "M" -> 0; else -> 0 },
+                timeWithinDays = timePreset,
+                sortBy = sortBy
+            )
+            try { response = vm.container.searchAggregator.search(q, 1, filter) } catch (t: Throwable) { error = t.message ?: "搜索失败" }
+            searching = false
+        }
+    }
+
+    LaunchedEffect(pendingKeyword) {
+        val k = pendingKeyword
+        if (!k.isNullOrBlank()) { vm.pendingSearchKeyword.value = null; runSearch(k) }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        val userEnabled = sources.count { it.enabled }
+        InfoBanner(
+            if (userEnabled == 0) "已默认启用内置全网网页搜索（${searchEngineLabel(settings.searchEngine)} + 百度备用）：无需添加搜索源即可按规则搜索全网网页；输入 HEYZO-0193 这类编号会按精确编号匹配并深度抓取结果页中的磁力、网盘、直链与流媒体链接。可在「源管理」添加自定义源扩展结果。"
+            else "已启用内置全网网页搜索（${searchEngineLabel(settings.searchEngine)}）+ $userEnabled 个自定义搜索源；结果按直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组展示。"
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IosSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "搜索直链 / BT / 网页媒体 / 网盘",
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { runSearch(query) }, enabled = !searching && query.isNotBlank(), shape = RoundedCornerShape(12.dp)) {
+                if (searching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text("搜索")
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val types = listOf(null to "全部", ResultType.DIRECT to "直链", ResultType.BT to "BT/磁力", ResultType.MEDIA to "网页媒体", ResultType.CLOUD to "网盘分享", ResultType.WEB to "网页")
+            types.forEach { (t, label) ->
+                SelectChip(label, if (t == null) typeFilter.isEmpty() else typeFilter.contains(t)) {
+                    typeFilter = if (t == null) emptySet() else if (typeFilter.contains(t)) typeFilter - t else typeFilter + t
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("ALL" to "全部类型", "VIDEO" to "视频", "AUDIO" to "音频", "DOC" to "文档", "ARCHIVE" to "压缩包", "OTHER" to "其他").forEach { (k, label) ->
+                SelectChip(label, fileType == k) { fileType = k }
+            }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("ANY" to "任意大小", "S" to "<100MB", "M" to "≥1GB").forEach { (k, label) -> SelectChip(label, sizePreset == k) { sizePreset = k } }
+            listOf(0 to "不限时间", 7 to "7天内", 30 to "30天内").forEach { (k, label) -> SelectChip(label, timePreset == k) { timePreset = k } }
+            listOf("RELEVANCE" to "相关度", "SIZE" to "大小", "SEEDS" to "做种数").forEach { (k, label) -> SelectChip("排序:$label", sortBy == k) { sortBy = k; if (query.isNotBlank()) runSearch(query) } }
+        }
+        if (searching) {
+            LinearProgressRow("正在全网搜索（内置网页搜索含结果页深度抓取 + ${sources.count { it.enabled }} 个自定义源）…")
+        }
+        error?.let { InfoBanner(it, warning = true); Spacer(Modifier.height(8.dp)) }
+        if (history.isNotEmpty() && response == null && !searching) {
+            Spacer(Modifier.height(4.dp))
+            Text("最近搜索", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                history.take(12).forEach { h -> SelectChip(h.keyword.take(16), false) { runSearch(h.keyword) } }
+            }
+        }
+        val resp = response
+        if (resp != null) {
+            Spacer(Modifier.height(8.dp))
+            Text("找到 ${resp.items.filter { typeFilter.isEmpty() || it.type in typeFilter }.size} 条结果 · 用时 ${resp.elapsedMs}ms", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (resp.errors.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                InfoBanner("部分来源失败（不影响其他结果）：\n" + resp.errors.entries.joinToString("\n") { "${it.key}：${it.value}" }, warning = true)
+            }
+            val filtered = resp.items.filter { typeFilter.isEmpty() || it.type in typeFilter }
+            if (filtered.isEmpty() && !searching) {
+                Spacer(Modifier.height(16.dp))
+                val looksExactCode = Regex("""^[A-Za-z]{2,12}[-_ ]?\d{2,8}(?:[-_ ]\d{2,6})?$""").matches(query.trim())
+                Text(
+                    if (looksExactCode) "未找到「$query」的精确匹配结果。已只保留编号匹配内容，可尝试切换默认搜索引擎（设置 → 浏览器）或直接在内置浏览器中搜索。"
+                    else "未找到匹配结果，可调整筛选条件或添加更多搜索源。",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val grouped = filtered.groupBy { it.type }.toList().sortedBy { it.first.ordinal }
+            grouped.forEach { (type, items) ->
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TagBadge(type.label, groupColor(type))
+                    Spacer(Modifier.width(6.dp))
+                    Text("${items.size} 条", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(4.dp))
+                items.forEach { item ->
+                    SearchResultCard(vm, item, onOpenBrowser, onOpenNetdisk)
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser: (String) -> Unit, onOpenNetdisk: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    fun primaryAction() {
+        when (item.type) {
+            ResultType.BT -> {
+                if (!item.canDownload) { vm.toast("该来源受访问限制，不提供下载入口"); return }
+                if (item.entry.startsWith("magnet:", true)) {
+                    vm.enqueue(DownloadRequest(url = item.entry, name = item.title.take(120), type = TaskType.BT)) { if (it is FlowResult.Success) vm.toast("已加入 BT 下载队列") }
+                } else onOpenBrowser(item.detailPage ?: item.entry)
+            }
+            ResultType.DIRECT -> {
+                if (!item.canDownload) { vm.toast("该来源受访问限制，不提供下载入口"); return }
+                val type = when {
+                    item.entry.contains(".m3u8", true) -> TaskType.M3U8
+                    item.entry.contains(".mpd", true) -> TaskType.DASH
+                    else -> TaskType.HTTP
+                }
+                vm.enqueue(DownloadRequest(url = item.entry, name = item.title.take(120), type = type)) { if (it is FlowResult.Success) vm.toast("已加入下载队列") }
+            }
+            ResultType.MEDIA -> {
+                if (!item.canDownload) { vm.toast("该来源受访问限制，不提供下载入口"); return }
+                val entry = item.entry
+                if (entry.contains(".m3u8", true) || entry.contains(".mpd", true)) {
+                    val type = if (entry.contains(".mpd", true)) TaskType.DASH else TaskType.M3U8
+                    vm.enqueue(DownloadRequest(url = entry, name = item.title.take(120), type = type)) { if (it is FlowResult.Success) vm.toast("已加入流媒体下载队列") }
+                } else if (Regex("""\.(mp4|webm|mkv|mov|flv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(entry.substringBefore('?'))) {
+                    vm.enqueue(DownloadRequest(url = entry, name = item.title.take(120), type = TaskType.HTTP)) { if (it is FlowResult.Success) vm.toast("已加入下载队列") }
+                } else onOpenBrowser(item.detailPage ?: entry)
+            }
+            ResultType.CLOUD -> {
+                if (item.entry.startsWith("http", true) && NetdiskRecognizer.recognize(item.entry) is FlowResult.Success) {
+                    vm.openNetdisk(item.entry); onOpenNetdisk(item.entry)
+                } else onOpenBrowser(item.detailPage ?: item.entry)
+            }
+            ResultType.WEB -> onOpenBrowser(item.detailPage ?: item.entry)
+        }
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable { primaryAction() },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(item.title, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (item.snippet.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(item.snippet, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 17.sp)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TagBadge(item.sourceName.ifBlank { item.source }.take(14), groupColor(item.type))
+                if (item.fileType.isNotBlank()) TagBadge(fileTypeLabel(item.fileType))
+                if (item.size > 0) Text(Formatters.bytes(item.size), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (item.seeds > 0) Text("做种 ${item.seeds}", fontSize = 11.sp, color = Color(0xFF2E7D32))
+                if (item.time > 0) Text(Formatters.etaClock(item.time), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (item.type == ResultType.CLOUD) {
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TagBadge(item.cloudProvider ?: "网盘", Color(0xFF00897B))
+                    if (item.requiresExtractCode) TagBadge(if (item.extractCode != null) "提取码 ${item.extractCode}" else "需要提取码", Color(0xFFEF6C00)) else TagBadge("无需提取码", Color(0xFF2E7D32))
+                    if (!item.canDownload || item.accessRestricted) TagBadge("受访问限制", MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(item.entry.take(70), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                val actionText = when (item.type) {
+                    ResultType.CLOUD -> if (!item.canDownload) "官方流程" else if (NetdiskRecognizer.recognize(item.entry) is FlowResult.Success) "解析下载" else "打开页面"
+                    ResultType.WEB -> "打开网页"
+                    ResultType.BT -> if (item.entry.startsWith("magnet:", true)) "下载" else "打开页面"
+                    ResultType.MEDIA -> if (Regex("""\.(m3u8|mpd|mp4|webm|mkv|mov|flv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(item.entry.substringBefore('?'))) "下载" else "打开页面"
+                    ResultType.DIRECT -> "下载"
+                }
+                TextButton(onClick = { if (!item.canDownload) onOpenBrowser(item.detailPage ?: item.entry) else primaryAction() }, enabled = item.canDownload || item.type == ResultType.CLOUD) { Text(actionText, fontSize = 11.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceManagerTab(vm: MainViewModel) {
+    val scope = rememberCoroutineScope()
+    val settings by vm.settings.collectAsState()
+    val sources by remember { vm.db.searchDao().observeSources() }.collectAsState(initial = emptyList())
+    var editing by remember { mutableStateOf<SearchSourceEntity?>(null) }
+    var showAdd by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
+    var exportText by remember { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        InfoBanner("内置全网网页搜索默认启用，无需配置即可搜索；自定义索引源可自行添加、启用/禁用与删除。支持 JSON API（{keyword}/{page} 模板与字段映射）、HTML 页面磁力/链接提取与 Torznab/RSS 聚合接口。")
+        Spacer(Modifier.height(8.dp))
+        SectionCard(title = "内置全网网页搜索（始终启用，无需配置）") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TagBadge("WEB", Color(0xFF007AFF))
+                TagBadge(searchEngineLabel(settings.searchEngine), Color(0xFF34C759))
+                TagBadge("规则提取", Color(0xFFAF52DE))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("搜索引擎由「设置 → 浏览器 → 默认搜索引擎」决定，可在设置中切换（必应 / 百度 / Google / DuckDuckGo）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Text("搜索规则：\n• 精确编号（如 HEYZO-0193 / ABC-123）自动使用引号精确检索（主引擎 + 百度备用），过滤掉不包含编号的无关网页，只保留编号匹配结果\n• 普通关键词自动执行通用、磁力/流媒体/网盘、filetype 三组规则查询\n• 自动抓取命中结果页 HTML，提取磁力链接 → BT/磁力、网盘分享（含提取码）→ 网盘、m3u8/mpd/mp4 等 → 网页媒体、zip/apk/pdf 等 → 直链\n• 资源页与普通网页可在内置浏览器中打开并继续嗅探/解析下载", fontSize = 12.sp, lineHeight = 18.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("内置搜索仅访问公开搜索引擎结果页，不预装任何资源站点；自定义源完全由你自行管理。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { showAdd = true }) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("添加搜索源") }
+            OutlinedButton(onClick = {
+                scope.launch { exportText = vm.container.searchManager.exportSources(); showExport = true }
+            }) { Text("导出配置") }
+            OutlinedButton(onClick = { showImport = true }) { Text("导入配置") }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (sources.isEmpty()) {
+            SectionCard(title = "暂无搜索源") {
+                Text("默认源留空。你可以添加自己信任的公开索引源，例如：\n• JSON API：{\"mode\":\"json\",\"urlTemplate\":\"https://example.org/api/search?q={keyword}&page={page}\",\"itemsPath\":\"data.list\",\"fields\":{\"title\":\"name\",\"link\":\"url\",\"magnet\":\"magnet\",\"size\":\"size\",\"seeds\":\"seeds\"}}\n• HTML 页面：{\"mode\":\"html\",\"urlTemplate\":\"https://example.org/search?q={keyword}&p={page}\"}\n• Torznab：{\"mode\":\"torznab\",\"urlTemplate\":\"https://example.org/api?t=search&q={keyword}&apikey=YOUR_KEY\"}", fontSize = 11.sp, lineHeight = 17.sp)
+            }
+        } else {
+            sources.forEach { s ->
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TagBadge(s.type)
+                                TagBadge(if (s.enabled) "已启用" else "已禁用", if (s.enabled) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(s.configJson, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                        Switch(checked = s.enabled, onCheckedChange = { scope.launch { vm.container.searchManager.update(s.copy(enabled = it)) } })
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { editing = s }) { Text("编辑", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { scope.launch { vm.container.searchManager.delete(s.id); vm.toast("已删除搜索源") } }) { Text("删除", fontSize = 12.sp) }
+                        OutlinedButton(onClick = {
+                            scope.launch { vm.container.searchManager.addFavorite(s.name, "SOURCE", s.id); vm.toast("已收藏该源") }
+                        }) { Text("收藏", fontSize = 12.sp) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
+    if (showAdd || editing != null) {
+        val existing = editing
+        var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
+        var type by remember(existing?.id) { mutableStateOf(existing?.type ?: "WEB") }
+        var config by remember(existing?.id) { mutableStateOf(existing?.configJson ?: "") }
+        AlertDialog(
+            onDismissRequest = { showAdd = false; editing = null },
+            title = { Text(if (existing != null) "编辑搜索源" else "添加搜索源") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(6.dp))
+                    Text("来源类型", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("WEB" to "网页索引", "BT" to "BT索引", "CLOUD" to "网盘聚合", "MEDIA" to "媒体").forEach { (k, label) ->
+                            SelectChip(label, type == k) { type = k }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = config, onValueChange = { config = it }, label = { Text("源配置 JSON") }, modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp), maxLines = 10)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = { config = """{"mode":"json","urlTemplate":"https://example.org/api/search?q={keyword}&page={page}","itemsPath":"data.list","fields":{"title":"name","link":"url","magnet":"magnet","size":"size","seeds":"seeds"}}""" }) { Text("JSON 示例", fontSize = 11.sp) }
+                        TextButton(onClick = { config = """{"mode":"html","urlTemplate":"https://example.org/search?q={keyword}&page={page}"}""" }) { Text("HTML 示例", fontSize = 11.sp) }
+                        TextButton(onClick = { config = """{"mode":"torznab","urlTemplate":"https://example.org/api?t=search&q={keyword}&page={page}"}""" }) { Text("Torznab 示例", fontSize = 11.sp) }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (name.isBlank() || config.isBlank()) { vm.toast("请填写名称与配置"); return@Button }
+                    scope.launch {
+                        if (existing != null) {
+                            vm.container.searchManager.update(existing.copy(name = name.trim(), type = type, configJson = config.trim()))
+                            vm.toast("搜索源已更新")
+                        } else {
+                            when (val res = vm.container.searchManager.add(name.trim(), type, config.trim())) {
+                                is FlowResult.Success -> vm.toast("搜索源已添加")
+                                is FlowResult.Failure -> vm.toast("${res.code.title}：${res.detail}")
+                                else -> { }
+                            }
+                        }
+                        showAdd = false; editing = null
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showAdd = false; editing = null }) { Text("取消") } }
+        )
+    }
+    if (showExport) {
+        AlertDialog(
+            onDismissRequest = { showExport = false },
+            title = { Text("导出源配置") },
+            text = { Column(Modifier.height(320.dp).verticalScroll(rememberScrollState())) { Text(exportText, fontSize = 11.sp) } },
+            confirmButton = { TextButton(onClick = { showExport = false }) { Text("关闭") } }
+        )
+    }
+    if (showImport) {
+        var text by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImport = false },
+            title = { Text("导入源配置") },
+            text = { OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("粘贴 JSON 数组") }, modifier = Modifier.fillMaxWidth().height(240.dp), maxLines = 12) },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        try {
+                            val count = vm.container.searchManager.importSources(text)
+                            vm.toast("已导入 $count 个搜索源")
+                            showImport = false
+                        } catch (t: Throwable) { vm.toast("导入失败：${t.message}") }
+                    }
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { showImport = false }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+private fun HistoryFavoritesTab(vm: MainViewModel, onKeyword: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val history by remember { vm.db.searchDao().observeHistory() }.collectAsState(initial = emptyList())
+    val favorites by remember { vm.db.searchDao().observeFavorites() }.collectAsState(initial = emptyList())
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        SectionCard(title = "搜索历史（可清空）") {
+            if (history.isEmpty()) Text("暂无搜索历史", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            history.take(50).forEach { h ->
+                Row(Modifier.fillMaxWidth().clickable { onKeyword(h.keyword) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Search, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Text(h.keyword, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(Formatters.etaClock(h.createdAt), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { scope.launch { vm.container.searchManager.addFavorite(h.keyword, "PAGE", h.keyword); vm.toast("已收藏") } }) { Text("收藏", fontSize = 10.sp) }
+                }
+            }
+            if (history.isNotEmpty()) {
+                TextButton(onClick = { scope.launch { vm.container.searchManager.clearHistory(); vm.toast("已清空搜索历史") } }) { Text("清空历史", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        SectionCard(title = "我的收藏") {
+            if (favorites.isEmpty()) Text("暂无收藏；可收藏常用索引源与搜索词/页面", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            favorites.forEach { fav ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TagBadge(if (fav.type == "SOURCE") "源" else "页面")
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(fav.name, fontSize = 13.sp)
+                        Text(fav.value.take(60), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { scope.launch { vm.container.searchManager.removeFavorite(fav.id) } }) { Icon(Icons.Default.Delete, "删除", modifier = Modifier.size(18.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageSearchTab(
+    vm: MainViewModel,
+    onOpenBrowser: (String) -> Unit,
+    onOpenNetdisk: (String) -> Unit,
+    onOpenPlayerPath: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by vm.settings.collectAsState()
+    val cache by remember { vm.db.statsDao().observeImageCache() }.collectAsState(initial = emptyList())
+    var selectedImage by remember { mutableStateOf<File?>(null) }
+    var selectedVideo by remember { mutableStateOf<File?>(null) }
+    var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
+    var response by remember { mutableStateOf<ImageSearchResponse?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var remoteUrl by remember(settings.remoteImageSearchUrl) { mutableStateOf(settings.remoteImageSearchUrl) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val file = copyUriToCache(context, uri, "img_${System.currentTimeMillis()}")
+            if (file != null) {
+                selectedImage = file; selectedVideo = null; previewBitmap = try { BitmapFactory.decodeFile(file.absolutePath) } catch (_: Throwable) { null }
+                response = null; error = null
+            }
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val file = copyUriToCache(context, uri, "clip_${System.currentTimeMillis()}")
+            if (file != null) { selectedVideo = file; selectedImage = null; previewBitmap = null; response = null; error = null }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        InfoBanner("以图搜源与片段溯源仅用于识别作品出处。默认只在本地提取感知特征并比对你的本地媒体库，不会上传图片/视频；仅当你开启「允许上传到检索服务」并配置服务地址后才会向该地址上传，且无后台静默上传。")
+        Spacer(Modifier.height(8.dp))
+        SectionCard(title = "检索来源与隐私设置") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = settings.imageUploadConsent, onCheckedChange = { v -> scope.launch { vm.settingsRepo.update { it.copy(imageUploadConsent = v) } } })
+                Text("允许上传图片到远程检索服务（默认关闭）", fontSize = 12.sp)
+            }
+            OutlinedTextField(value = remoteUrl, onValueChange = { remoteUrl = it }, label = { Text("远程检索接口 URL（POST multipart image；返回 results[]）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { scope.launch { vm.settingsRepo.update { it.copy(remoteImageSearchUrl = remoteUrl.trim()) }; vm.toast("已保存检索服务地址") } }) { Text("保存地址", fontSize = 12.sp) }
+                OutlinedButton(onClick = { scope.launch { vm.container.imageSearchEngine.clearCache(); vm.toast("已清除搜源缓存") } }) { Text("清除缓存", fontSize = 12.sp) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SectionCard(title = "以图搜源 / 视频片段溯源") {
+            previewBitmap?.let { bmp ->
+                Image(bitmap = bmp.asImageBitmap(), contentDescription = "预览", modifier = Modifier.fillMaxWidth().height(180.dp))
+                Spacer(Modifier.height(6.dp))
+            }
+            selectedVideo?.let { Text("已选择视频片段：${it.name} (${Formatters.bytes(it.length())})", fontSize = 12.sp) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { imagePicker.launch("image/*") }) { Icon(Icons.Default.ImageSearch, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("选择图片") }
+                OutlinedButton(onClick = { videoPicker.launch("video/*") }) { Text("选择视频片段") }
+                Button(onClick = {
+                    scope.launch {
+                        busy = true; error = null; response = null
+                        val downloadDir = vm.container.storage.defaultDir()
+                        if (selectedImage != null) {
+                            when (val res = vm.container.imageSearchEngine.searchByImage(selectedImage!!, downloadDir) { progress = it }) {
+                                is FlowResult.Success -> response = res.data
+                                is FlowResult.Failure -> error = res.detail ?: res.code.title
+                                else -> { }
+                            }
+                        } else if (selectedVideo != null) {
+                            when (val res = vm.container.imageSearchEngine.traceVideo(selectedVideo!!, downloadDir) { progress = it }) {
+                                is FlowResult.Success -> response = res.data
+                                is FlowResult.Failure -> error = res.detail ?: res.code.title
+                                else -> { }
+                            }
+                        } else error = "请先选择图片或视频片段"
+                        busy = false
+                    }
+                }, enabled = !busy && (selectedImage != null || selectedVideo != null)) {
+                    if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("开始检索")
+                }
+            }
+            if (busy && progress.isNotBlank()) { Spacer(Modifier.height(6.dp)); LinearProgressRow(progress) }
+            error?.let { Spacer(Modifier.height(6.dp)); InfoBanner(it, warning = true) }
+        }
+        response?.let { r ->
+            Spacer(Modifier.height(8.dp))
+            SectionCard(title = "检索结果（${r.results.size}）") {
+                Text("特征指纹：${r.fingerprint.take(32)}…", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(r.note, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(6.dp))
+                if (r.results.isEmpty()) Text("未找到足够相似的结果。可尝试更清晰的图片或开启远程检索服务。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                r.results.forEach { item ->
+                    ImageResultRow(vm, item, onOpenBrowser, onOpenNetdisk, onOpenPlayerPath)
+                    Divider()
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SectionCard(title = "搜源缓存（${cache.size} 条，可清除）") {
+            if (cache.isEmpty()) Text("暂无缓存记录", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            cache.take(10).forEach { c ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("指纹 ${c.fingerprint.take(24)}… · ${if (c.uploaded) "曾授权上传" else "仅本地"} · ${Formatters.etaClock(c.createdAt)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(c.imagePath.substringAfterLast('/'), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (cache.isNotEmpty()) TextButton(onClick = { scope.launch { vm.container.imageSearchEngine.clearCache(); vm.toast("已清除搜源缓存") } }) { Text("清除全部缓存", color = MaterialTheme.colorScheme.error) }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ImageResultRow(
+    vm: MainViewModel,
+    item: ImageSearchResult,
+    onOpenBrowser: (String) -> Unit,
+    onOpenNetdisk: (String) -> Unit,
+    onOpenPlayerPath: (String, String) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(item.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (item.lowConfidence) TagBadge("低置信度", Color(0xFFEF6C00)) else TagBadge("${(item.relevance * 100).toInt()}%", Color(0xFF2E7D32))
+        }
+        Text("来源：${item.sourceName} · 相关度 ${"%.0f".format(item.relevance * 100)}%" + if (item.matchedPositionMs >= 0) " · 匹配位置 ${Formatters.duration(item.matchedPositionMs)}" else "", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item.localPath?.let { path ->
+                TextButton(onClick = { onOpenPlayerPath(path, File(path).name) }) { Text("本地播放/打开", fontSize = 11.sp) }
+            }
+            item.pageUrl?.let { url -> TextButton(onClick = { onOpenBrowser(url) }) { Text("打开来源页", fontSize = 11.sp) } }
+            item.downloadEntry?.let { entry ->
+                TextButton(onClick = {
+                    when (item.downloadType) {
+                        "BT" -> vm.enqueue(DownloadRequest(url = entry, name = item.title.take(100), type = TaskType.BT)) { }
+                        "MEDIA" -> onOpenBrowser(entry)
+                        "DIRECT" -> vm.enqueue(DownloadRequest(url = entry, name = item.title.take(100), type = TaskType.HTTP)) { }
+                        else -> vm.openNetdisk(entry)
+                    }
+                }) { Text("关联下载", fontSize = 11.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinearProgressRow(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun groupColor(type: ResultType): Color = when (type) {
+    ResultType.BT -> Color(0xFF6A4FB3)
+    ResultType.CLOUD -> Color(0xFF00897B)
+    ResultType.MEDIA -> Color(0xFFEF6C00)
+    ResultType.DIRECT -> Color(0xFF1565C0)
+    ResultType.WEB -> Color(0xFF546E7A)
+}
+
+private fun fileTypeLabel(key: String): String = when (key) {
+    "VIDEO" -> "视频"; "AUDIO" -> "音频"; "DOC" -> "文档"; "ARCHIVE" -> "压缩包"; else -> "其他"
+}
+
+private fun copyUriToCache(context: Context, uri: Uri, prefix: String): File? {
+    return try {
+        val dir = File(context.cacheDir, "search_inputs").apply { mkdirs() }
+        val ext = when {
+            context.contentResolver.getType(uri)?.contains("png") == true -> "png"
+            context.contentResolver.getType(uri)?.contains("webp") == true -> "webp"
+            context.contentResolver.getType(uri)?.startsWith("video") == true -> "mp4"
+            else -> "jpg"
+        }
+        val out = File(dir, "$prefix.$ext")
+        context.contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } }
+        if (out.length() > 0) out else null
+    } catch (_: Throwable) { null }
+}
+
+
+private fun searchEngineLabel(engine: String): String = when (engine.lowercase()) {
+    "baidu" -> "百度"
+    "google" -> "Google"
+    "duckduckgo" -> "DuckDuckGo"
+    else -> "必应"
+}

@@ -1,0 +1,12 @@
+{
+  "version": "2026.12.24",
+  "description": "短视频平台适配清单（版本化，可由本地配置更新；仅解析公开可访问分享内容）",
+  "adapters": [
+    { "id": "douyin", "platform": "抖音", "version": "1.2", "domains": ["douyin.com", "iesdouyin.com"], "fallback": ["sniff", "record"] },
+    { "id": "kuaishou", "platform": "快手", "version": "1.1", "domains": ["kuaishou.com", "chenzhongtech.com", "gifshow.com"], "fallback": ["sniff", "record"] },
+    { "id": "wechat_channels", "platform": "微信视频号", "version": "1.0", "domains": ["channels.weixin.qq.com", "finder.video.qq.com", "weixin.qq.com"], "fallback": ["record"] },
+    { "id": "xiaohongshu", "platform": "小红书", "version": "1.0", "domains": ["xiaohongshu.com", "xhslink.com"], "fallback": ["sniff", "record"] },
+    { "id": "bilibili", "platform": "哔哩哔哩", "version": "1.0", "domains": ["bilibili.com", "b23.tv"], "fallback": ["sniff", "record"] },
+    { "id": "general", "platform": "通用短视频", "version": "1.0", "domains": [], "fallback": ["sniff", "record"] }
+  ]
+}
