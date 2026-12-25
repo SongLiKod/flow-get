@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,7 +86,11 @@ fun ApiManagerScreen(vm: MainViewModel, onBack: () -> Unit) {
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ApiConfig?>(null) }
     var deleteTarget by remember { mutableStateOf<ApiConfig?>(null) }
+    var resetTarget by remember { mutableStateOf<ApiConfig?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    val defaultIds = remember(settings.apiConfigsJson) {
+        vm.container.apiConfigRepo.defaults(settings).map { it.id }.toSet()
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -123,8 +128,10 @@ fun ApiManagerScreen(vm: MainViewModel, onBack: () -> Unit) {
             filtered.forEach { api ->
                 ApiCard(
                     api = api,
+                    canReset = api.id in defaultIds,
                     onToggle = { enabled -> scope.launch { vm.container.apiConfigRepo.setEnabled(api.id, enabled) } },
                     onEdit = { editing = api },
+                    onReset = { resetTarget = api },
                     onDelete = { deleteTarget = api }
                 )
                 Spacer(Modifier.height(9.dp))
@@ -151,6 +158,25 @@ fun ApiManagerScreen(vm: MainViewModel, onBack: () -> Unit) {
                     }
                 }
             }
+        )
+    }
+
+    resetTarget?.let { target ->
+        ConfirmDialog(
+            title = "重置该 API",
+            message = "将把「${target.name}」恢复为默认地址与参数，当前自定义修改会被覆盖。",
+            confirmText = "重置",
+            onConfirm = {
+                scope.launch {
+                    when (val res = vm.container.apiConfigRepo.resetEntry(target.id)) {
+                        is FlowResult.Success -> vm.toast("已重置：${target.name}")
+                        is FlowResult.Failure -> vm.toast("重置失败：${res.detail ?: res.code.title}")
+                        else -> { }
+                    }
+                    resetTarget = null
+                }
+            },
+            onDismiss = { resetTarget = null }
         )
     }
 
@@ -191,8 +217,10 @@ fun ApiManagerScreen(vm: MainViewModel, onBack: () -> Unit) {
 @Composable
 private fun ApiCard(
     api: ApiConfig,
+    canReset: Boolean,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
+    onReset: () -> Unit,
     onDelete: () -> Unit
 ) {
     val accent = apiCategoryColor(api.category)
@@ -215,7 +243,9 @@ private fun ApiCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TagBadge(ApiCategories.label(api.category), accent)
                     TagBadge(if (api.method == "PAGE") "页面解析" else api.method, FlowTokens.Blue)
-                    if (api.provider.isNotBlank()) TagBadge(api.provider.uppercase(), FlowTokens.Cyan)
+                    if (api.provider.isNotBlank()) {
+                        TagBadge(if (api.provider.equals("page", true)) "页面解析" else api.provider.uppercase(), FlowTokens.Cyan)
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -242,6 +272,7 @@ private fun ApiCard(
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FlowActionChip(text = "编辑", icon = Icons.Default.Edit, onClick = onEdit)
+            if (canReset) FlowActionChip(text = "重置", icon = Icons.Default.Refresh, onClick = onReset)
             FlowActionChip(text = "删除", icon = Icons.Default.Delete, onClick = onDelete)
         }
     }
@@ -372,12 +403,12 @@ private fun ApiEditorDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            if (category == ApiCategories.VIDEO) {
+                            if (category == ApiCategories.VIDEO || category == ApiCategories.NETDISK) {
                                 OutlinedTextField(
                                     value = domains,
                                     onValueChange = { domains = it },
-                                    label = { Text("适用域名（逗号分隔，留空匹配全部）") },
-                                    placeholder = { Text("例如：douyin.com, iesdouyin.com") },
+                                    label = { Text(if (category == ApiCategories.VIDEO) "适用域名（逗号分隔，留空匹配全部）" else "适用网盘域名（说明，可编辑）") },
+                                    placeholder = { Text(if (category == ApiCategories.VIDEO) "例如：douyin.com, iesdouyin.com" else "例如：pan.baidu.com, pan.quark.cn") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
@@ -481,8 +512,10 @@ private fun ApiEditorDialog(
 private fun vmConfigValidation(config: ApiConfig): String? {
     if (config.name.isBlank()) return "请填写 API 名称"
     if (config.method != "PAGE") {
-        if (config.endpointTemplate.isBlank()) return "请填写接口地址模板"
-        if (!config.endpointTemplate.startsWith("http://", true) && !config.endpointTemplate.startsWith("https://", true)) return "接口地址需以 http:// 或 https:// 开头"
+        val template = config.endpointTemplate.trim()
+        if (template.isBlank()) return "请填写接口地址模板"
+        val variableStart = listOf("{url}", "{url_raw}", "{share_url}", "{share_url_raw}", "{final_url}").any { template.startsWith(it) }
+        if (!variableStart && !template.startsWith("http://", true) && !template.startsWith("https://", true)) return "接口地址需以 http(s):// 或 {url} 等变量开头"
     }
     if ((config.category == ApiCategories.ENGINE || config.category == ApiCategories.INDEX) && config.provider.isBlank()) return "请填写功能绑定标识"
     if (config.headersJson.isNotBlank() && com.flowget.app.core.common.HeadersJson.parseObject(config.headersJson) == null) return "Headers 不是有效 JSON 对象"

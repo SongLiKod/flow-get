@@ -132,12 +132,15 @@ import com.flowget.app.feature.common.IosSearchField
 import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.InputDialog
 import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.feature.common.MediaCover
 import com.flowget.app.feature.common.ProgressLine
 import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.TagBadge
+import com.flowget.app.feature.common.ThemeQuickToggle
 import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -255,6 +258,7 @@ fun HomeScreen(
                 title = "任务",
                 subtitle = if (totalSpeed > 0) "↓ ${Formatters.speed(totalSpeed)} · 进行中 ${counters.downloading} · 等待 ${counters.queued}" else "找得到、下得快、断得续、看得成"
             ) {
+                ThemeQuickToggle(vm)
                 IconButton(onClick = { showAdd = true; prefillLink = "" }) { Icon(Icons.Default.Add, "添加任务", tint = MaterialTheme.colorScheme.primary) }
                 Box {
                     IconButton(onClick = { showOverflow = true }) { Icon(Icons.Default.MoreVert, "更多", tint = MaterialTheme.colorScheme.primary) }
@@ -612,6 +616,14 @@ private fun TaskCard(
         task.type == "BT" -> FlowTokens.Violet
         else -> FlowTokens.Blue
     }
+    val coverFile = remember(task.savePath, task.status) {
+        task.savePath?.let { File(it) }?.takeIf { it.isFile && it.exists() }
+    }
+    val coverKind = when {
+        typeLabel == "视频" || task.mimeType?.startsWith("video/") == true -> "VIDEO"
+        typeLabel == "图片" || task.mimeType?.startsWith("image/") == true -> "IMAGE"
+        else -> null
+    }
     val shape = RoundedCornerShape(22.dp)
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { onOpen() },
@@ -634,16 +646,25 @@ private fun TaskCard(
             )
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 14.dp, top = 14.dp, bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(
-                                Brush.verticalGradient(listOf(iconTint, iconTint.copy(alpha = 0.68f)))
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(typeIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    if (coverFile != null && coverKind != null) {
+                        MediaCover(
+                            file = coverFile,
+                            kind = coverKind,
+                            modifier = Modifier.size(42.dp),
+                            cornerRadius = 13
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    Brush.verticalGradient(listOf(iconTint, iconTint.copy(alpha = 0.68f)))
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(typeIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
                     }
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {

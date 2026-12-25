@@ -67,6 +67,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -125,6 +127,13 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         if (taskId != null) vm.container.proxyServer.playableRanges(taskId) else kotlinx.coroutines.flow.flowOf(emptyList())
     }.collectAsState(initial = emptyList())
     val settings by vm.settings.collectAsState()
+    val scheme = MaterialTheme.colorScheme
+    val onSurface = scheme.onSurface
+    val onSurfaceVariant = scheme.onSurfaceVariant
+    val surface = scheme.surface
+    val outline = scheme.outlineVariant
+    val background = scheme.background
+    val isDarkTheme = background.luminance() < 0.45f
 
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -471,7 +480,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     val maxSeekMs = playableMs
 
     Box(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0A1424), Color.Black)))
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(background, scheme.surfaceContainerLow)))
             .pointerInput(player, durationMs) {
                 detectTapGestures(
                     onTap = { showControls = !showControls },
@@ -549,7 +558,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             update = { view ->
                 view.player = player
                 view.resizeMode = resizeMode
-                view.setShutterBackgroundColor(android.graphics.Color.BLACK)
+                view.setShutterBackgroundColor(background.toArgb())
                 try {
                     view.subtitleView?.setStyle(
                         CaptionStyleCompat(
@@ -564,23 +573,23 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             }
         )
         if (!prepared && errorText == null) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isDarkTheme) 0.28f else 0.10f)), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xB80B1322))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                        .background(surface.copy(alpha = 0.94f))
+                        .border(1.dp, outline, RoundedCornerShape(24.dp))
                         .padding(horizontal = 26.dp, vertical = 22.dp)
                 ) {
                     FlowLogoBadge(size = 48.dp, shapeRadius = 16.dp)
                     Spacer(Modifier.height(12.dp))
-                    CircularProgressIndicator(color = FlowTokens.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(24.dp))
+                    CircularProgressIndicator(color = scheme.primary, strokeWidth = 3.dp, modifier = Modifier.size(24.dp))
                     Spacer(Modifier.height(10.dp))
                     val loadingText = if (taskId != null && task?.status == TaskState.COMPLETED.name && !playlistResolved) {
                         "正在解析视频列表与压缩包内容…"
                     } else "正在准备播放…"
-                    Text(loadingText, color = Color.White.copy(alpha = 0.86f), fontSize = 12.sp)
+                    Text(loadingText, color = onSurfaceVariant, fontSize = 12.sp)
                 }
             }
         }
@@ -589,37 +598,37 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xB30B1322))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
+                        .background(surface.copy(alpha = 0.92f))
+                        .border(1.dp, outline, RoundedCornerShape(999.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(color = FlowTokens.CyanSoft, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    CircularProgressIndicator(color = scheme.primary, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text("缓冲中…", color = Color.White, fontSize = 11.5.sp)
+                    Text("缓冲中…", color = onSurface, fontSize = 11.5.sp)
                 }
             }
         }
         errorText?.let { err ->
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isDarkTheme) 0.72f else 0.42f)), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .padding(26.dp)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(26.dp))
-                        .background(Color(0xE60E1929))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
+                        .background(surface.copy(alpha = 0.97f))
+                        .border(1.dp, outline, RoundedCornerShape(26.dp))
                         .padding(24.dp)
                 ) {
                     FlowLogoBadge(size = 44.dp, shapeRadius = 14.dp)
                     Spacer(Modifier.height(12.dp))
-                    Text(if (playlistError != null) "无法播放合集" else "播放失败", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                    Text(err, color = Color(0xFFFFB4B4), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    Text(if (playlistError != null) "无法播放合集" else "播放失败", color = onSurface, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                    Text(err, color = scheme.error, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
                     if (playlistError != null) {
-                        Text("若压缩包有密码或已损坏，请先在「媒体与文件 → 文件」中解压后再播放或导出。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
+                        Text("若压缩包有密码或已损坏，请先在「媒体与文件 → 文件」中解压后再播放或导出。", color = onSurfaceVariant, fontSize = 11.5.sp, lineHeight = 16.sp)
                     } else if (currentTask?.status != TaskState.COMPLETED.name) {
-                        Text("播放器已优先下载文件头部与尾部元数据；若视频尚未启用快速启动（moov 在文件末尾），可等待下载继续或完成后播放。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
+                        Text("播放器已优先下载文件头部与尾部元数据；若视频尚未启用快速启动（moov 在文件末尾），可等待下载继续或完成后播放。", color = onSurfaceVariant, fontSize = 11.5.sp, lineHeight = 16.sp)
                     }
                     if (playlistError == null) {
                         Spacer(Modifier.height(16.dp))
@@ -636,13 +645,13 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             Box(Modifier.align(Alignment.Center), contentAlignment = Alignment.Center) {
                 Text(
                     gestureText!!,
-                    color = Color.White,
+                    color = onSurface,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xB30E1929))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                        .background(surface.copy(alpha = 0.92f))
+                        .border(1.dp, outline, RoundedCornerShape(18.dp))
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 )
             }
@@ -652,7 +661,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                 // 顶部渐变遮罩与悬浮操作
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color(0xD9050A12), Color(0x80050A12), Color.Transparent)))
+                        .background(Brush.verticalGradient(listOf(background.copy(alpha = 0.92f), background.copy(alpha = 0.55f), Color.Transparent)))
                         .padding(top = 8.dp, bottom = 28.dp)
                 ) {
                     Row(
@@ -662,12 +671,12 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier.size(40.dp).clip(CircleShape)
-                                .background(Color(0x66101A2B))
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                        ) { Icon(Icons.Default.ArrowBack, "返回", tint = Color.White, modifier = Modifier.size(21.dp)) }
+                                .background(surface.copy(alpha = 0.86f))
+                                .border(1.dp, outline, CircleShape)
+                        ) { Icon(Icons.Default.ArrowBack, "返回", tint = onSurface, modifier = Modifier.size(21.dp)) }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(displayTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(displayTitle, color = onSurface, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val statusText = buildString {
                                 when {
                                     currentTask != null -> {
@@ -687,7 +696,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                                         )
                                     )
                                     Spacer(Modifier.width(5.dp))
-                                    Text(statusText, color = Color(0xFFCBD9EC), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(statusText, color = onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -706,8 +715,8 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                         val t = currentTask
                         Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xCC101A2B))
-                                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                                .background(surface.copy(alpha = 0.92f))
+                                .border(1.dp, outline, RoundedCornerShape(16.dp))
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -715,16 +724,16 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                                     buildString {
                                         if (t.size > 0) append("已下载 ${Formatters.percent(t.doneBytes, t.size)}% · ")
                                         append("速率 ${Formatters.speed(t.speed)}")
-                                    }, color = Color.White, fontSize = 11.5.sp, modifier = Modifier.weight(1f)
+                                    }, color = onSurface, fontSize = 11.5.sp, modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = {
                                     scope.launch {
                                         if (t.status == "DOWNLOADING" || t.status == "CONNECTING") vm.engine.pause(t.id) else vm.engine.resume(t.id)
                                     }
-                                }) { Text(if (t.status == "DOWNLOADING" || t.status == "CONNECTING") "暂停下载" else "继续下载", color = FlowTokens.CyanSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                }) { Text(if (t.status == "DOWNLOADING" || t.status == "CONNECTING") "暂停下载" else "继续下载", color = scheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                             }
                             if (t.size > 0) {
-                                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.16f))) {
+                                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(scheme.surfaceVariant)) {
                                     Box(Modifier.fillMaxWidth(Formatters.percent(t.doneBytes, t.size) / 100f).fillMaxSize().background(FlowTokens.primaryGradient))
                                 }
                             }
@@ -734,7 +743,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                 // 底部控制区
                 Box(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3070E1A), Color(0xFF070E1A))))
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, background.copy(alpha = 0.82f), background)))
                         .padding(top = 36.dp)
                 ) {
                     PlayerBottomPanel(

@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -212,6 +213,7 @@ fun NetdiskScreen(vm: MainViewModel, initialText: String? = null, onBack: () -> 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun OfficialLoginDialog(vm: MainViewModel, provider: NetdiskProvider, onDismiss: () -> Unit, onSaved: () -> Unit) {
+    val webBackgroundArgb = MaterialTheme.colorScheme.background.toArgb()
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().flowBackdrop().safeDrawingPadding()) {
             Column(Modifier.fillMaxSize()) {
@@ -236,6 +238,7 @@ private fun OfficialLoginDialog(vm: MainViewModel, provider: NetdiskProvider, on
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            setBackgroundColor(webBackgroundArgb)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.userAgentString = com.flowget.app.core.network.HttpClientFactory.currentUserAgent()

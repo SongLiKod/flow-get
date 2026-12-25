@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
@@ -15,11 +17,17 @@ import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FLog
 import com.flowget.app.core.common.FlowResult
 import com.flowget.app.core.common.IdGenerator
+import com.flowget.app.core.media.MediaCategory
+import com.flowget.app.core.media.MediaThumbnail
+import com.flowget.app.core.media.MediaTypeResolver
 import com.flowget.app.data.db.AppDatabase
 import com.flowget.app.data.db.VaultEntryEntity
 import com.flowget.app.data.db.VaultMigrationEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.KeyStore
@@ -148,9 +156,11 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
     private val vaultDir = File(context.filesDir, "vault").apply { mkdirs() }
     private val encDir = File(vaultDir, "enc").apply { mkdirs() }
     private val tmpDir = File(vaultDir, "tmp").apply { mkdirs() }
+    private val thumbDir = File(vaultDir, "thumbs").apply { mkdirs() }
     private val keyWrapFile = File(vaultDir, "key.wrap")
     private val dataKey: ByteArray by lazy { getOrCreateDataKey() }
     private val unlocked = AtomicBoolean(false)
+    private val thumbnailSemaphore = Semaphore(2)
     val auth = VaultAuth(context)
 
     init {
@@ -158,6 +168,7 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
             File(vaultDir, ".nomedia").writeText("")
             File(encDir, ".nomedia").writeText("")
             File(tmpDir, ".nomedia").writeText("")
+            File(thumbDir, ".nomedia").writeText("")
         } catch (_: Throwable) { }
     }
 
@@ -170,7 +181,10 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
         if (verified) { unlocked.set(true); return true }
         return false
     }
-    fun lock() { unlocked.set(false) }
+    fun lock() {
+        unlocked.set(false)
+        MediaThumbnail.clearMemory()
+    }
 
     /** 首次设置密码（或重置），同时生成数据密钥。 */
     fun setupPassword(password: String) {
@@ -245,6 +259,7 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
             if (dest.exists()) dest.delete()
             if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
             src.delete()
+            try { File(thumbDir, "${entry.id}.bin").delete() } catch (_: Throwable) { }
             db.vaultDao().deleteEntry(entry.id)
             db.vaultDao().deleteMigration("out_${entry.id}")
             FlowResult.Success(dest)
@@ -254,6 +269,91 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
             try { db.vaultDao().deleteMigration("out_${entry.id}") } catch (_: Throwable) { }
             FlowResult.Failure(ErrorCode.FM_IO_ERROR, e.message)
         }
+    }
+
+    /**
+     * 私密空间列表缩略图：优先读取加密缩略图缓存；首次生成时临时解密到缓存取首帧/采样，
+     * 生成后立即删除明文临时文件，并把缩略图用数据密钥加密保存到 vault/thumbs。
+     */
+    suspend fun loadThumbnail(entry: VaultEntryEntity): Bitmap? = withContext(Dispatchers.IO) {
+        if (!unlocked.get()) return@withContext null
+        val category = MediaTypeResolver.resolve(File(entry.origName), entry.mimeType)
+        val kind = when (category) {
+            MediaCategory.VIDEO -> "VIDEO"
+            MediaCategory.IMAGE -> "IMAGE"
+            else -> return@withContext null
+        }
+        thumbnailSemaphore.withPermit {
+            if (!unlocked.get()) return@withPermit null
+            val thumbFile = File(thumbDir, "${entry.id}.bin")
+            if (thumbFile.exists() && thumbFile.length() > 0) {
+                try {
+                    val plain = decryptBytes(thumbFile.readBytes())
+                    if (plain != null) {
+                        val cached = BitmapFactory.decodeByteArray(plain, 0, plain.size)
+                        if (cached != null) return@withPermit cached
+                    }
+                } catch (_: Throwable) { }
+                try { thumbFile.delete() } catch (_: Throwable) { }
+            }
+            val src = File(encDir, entry.encName)
+            if (!src.exists()) return@withPermit null
+            val tmpDir = File(context.cacheDir, "vault_thumb_tmp").apply { mkdirs() }
+            try { File(tmpDir, ".nomedia").writeText("") } catch (_: Throwable) { }
+            val ext = entry.origName.substringAfterLast('.', if (kind == "VIDEO") "mp4" else "jpg").take(8)
+            val tmp = File(tmpDir, "${entry.id}.$ext")
+            try {
+                decryptFile(src, tmp, entry) { }
+                val bitmap = MediaThumbnail.load(
+                    context = context,
+                    file = tmp,
+                    kind = kind,
+                    maxSizePx = 320,
+                    useDiskCache = false,
+                    cacheKeyOverride = "vault:${entry.id}:${entry.size}:${entry.addedAt}"
+                ) ?: return@withPermit null
+                try {
+                    val out = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    val encrypted = encryptBytes(out.toByteArray())
+                    val thumbTmp = File(thumbDir, "${entry.id}.bin.tmp")
+                    thumbTmp.writeBytes(encrypted)
+                    if (thumbFile.exists()) thumbFile.delete()
+                    if (!thumbTmp.renameTo(thumbFile)) {
+                        thumbTmp.copyTo(thumbFile, overwrite = true)
+                        thumbTmp.delete()
+                    }
+                } catch (_: Throwable) { }
+                bitmap
+            } catch (_: Throwable) {
+                null
+            } finally {
+                try { tmp.delete() } catch (_: Throwable) { }
+            }
+        }
+    }
+
+    private fun encryptBytes(plain: ByteArray): ByteArray {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(dataKey, "AES"), GCMParameterSpec(128, iv))
+        val encrypted = cipher.doFinal(plain)
+        return ByteArray(1 + iv.size + encrypted.size).also { out ->
+            out[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, out, 1, iv.size)
+            System.arraycopy(encrypted, 0, out, 1 + iv.size, encrypted.size)
+        }
+    }
+
+    private fun decryptBytes(blob: ByteArray): ByteArray? {
+        if (blob.size <= 28) return null
+        val ivLen = blob[0].toInt() and 0xFF
+        if (ivLen <= 0 || ivLen > 64 || blob.size <= 1 + ivLen) return null
+        val iv = blob.copyOfRange(1, 1 + ivLen)
+        val cipherText = blob.copyOfRange(1 + ivLen, blob.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(dataKey, "AES"), GCMParameterSpec(128, iv))
+        return cipher.doFinal(cipherText)
     }
 
     /** 解密到缓存临时文件用于播放/预览，调用方负责清理。 */
@@ -316,6 +416,7 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
     suspend fun deleteEntry(entry: VaultEntryEntity): Boolean = withContext(Dispatchers.IO) {
         try {
             File(encDir, entry.encName).delete()
+            try { File(thumbDir, "${entry.id}.bin").delete() } catch (_: Throwable) { }
             db.vaultDao().deleteEntry(entry.id)
             true
         } catch (_: Throwable) { false }
@@ -355,29 +456,48 @@ class VaultStore(private val context: Context, private val db: AppDatabase) {
     private fun getOrCreateDataKey(): ByteArray {
         val masterKey = getOrCreateMasterKey()
         if (keyWrapFile.exists()) {
+            val blob = try { keyWrapFile.readBytes() } catch (t: Throwable) {
+                throw IllegalStateException("读取私密空间密钥失败：${t.message ?: "IO 错误"}")
+            }
+            if (blob.size <= 28) throw IllegalStateException("私密空间密钥文件损坏")
             try {
-                val blob = keyWrapFile.readBytes()
-                if (blob.size > 28) {
-                    val ivLen = blob[0].toInt() and 0xFF
-                    val iv = blob.copyOfRange(1, 1 + ivLen)
-                    val cipherText = blob.copyOfRange(1 + ivLen, blob.size)
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(128, iv))
-                    val key = cipher.doFinal(cipherText)
-                    if (key.size == 32) return key
-                }
-            } catch (t: Throwable) { FLog.w("VAULT", "unwrap data key failed: ${t.message}") }
+                val ivLen = blob[0].toInt() and 0xFF
+                if (ivLen <= 0 || ivLen > 64) throw IllegalStateException("密钥 IV 长度异常")
+                val iv = blob.copyOfRange(1, 1 + ivLen)
+                val cipherText = blob.copyOfRange(1 + ivLen, blob.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                // 解密允许传入 Keystore 加密时生成的 IV
+                cipher.init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(128, iv))
+                val key = cipher.doFinal(cipherText)
+                if (key.size == 32) return key
+                throw IllegalStateException("解包后的数据密钥长度异常")
+            } catch (t: Throwable) {
+                FLog.w("VAULT", "unwrap data key failed: ${t.message}")
+                throw IllegalStateException("私密空间密钥校验失败，无法解密现有文件：${t.message ?: "密钥不匹配"}")
+            }
         }
         val newKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        // Android Keystore 禁止调用方为加密指定 IV；由 Keystore 随机生成并通过 cipher.iv 读取
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey, GCMParameterSpec(128, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, masterKey)
         val encrypted = cipher.doFinal(newKey)
+        val iv = cipher.iv
         val blob = ByteArray(1 + iv.size + encrypted.size)
         blob[0] = iv.size.toByte()
         System.arraycopy(iv, 0, blob, 1, iv.size)
         System.arraycopy(encrypted, 0, blob, 1 + iv.size, encrypted.size)
-        try { keyWrapFile.writeBytes(blob) } catch (t: Throwable) { FLog.e("VAULT", "write key wrap failed", t) }
+        val wrapTmp = File(vaultDir, "key.wrap.tmp")
+        try {
+            wrapTmp.writeBytes(blob)
+            if (!wrapTmp.renameTo(keyWrapFile)) {
+                wrapTmp.copyTo(keyWrapFile, overwrite = true)
+                wrapTmp.delete()
+            }
+        } catch (t: Throwable) {
+            FLog.e("VAULT", "write key wrap failed", t)
+            try { wrapTmp.delete() } catch (_: Throwable) { }
+            throw IllegalStateException("保存私密空间主密钥失败：${t.message ?: "IO 错误"}")
+        }
         return newKey
     }
 

@@ -174,6 +174,30 @@ class AppContainer(private val context: Context) {
         }
     }
 
+    /** 私密文件移出解密后重新归集到媒体库，避免只出现在下载目录却不在资源列表。 */
+    suspend fun indexMovedOutFile(file: File, mimeHint: String? = null) {
+        if (!file.exists() || !file.isFile) return
+        val category = MediaTypeResolver.resolve(file, mimeHint)
+        val kind = MediaTypeResolver.mediaKind(category) ?: return
+        val probe = if (kind == "VIDEO" || kind == "AUDIO") MediaProbe.probe(file) else null
+        val resolution = if (probe != null && probe.width > 0 && probe.height > 0) "${probe.width}x${probe.height}" else ""
+        try { db.mediaDao().deleteByPath(file.absolutePath) } catch (_: Throwable) { }
+        db.mediaDao().insert(
+            MediaItemEntity(
+                id = IdGenerator.newId(),
+                taskId = "vault_out_${file.name.hashCode()}",
+                kind = kind,
+                title = file.nameWithoutExtension.ifBlank { file.name },
+                path = file.absolutePath,
+                duration = probe?.durationMs ?: 0,
+                resolution = resolution,
+                addedAt = System.currentTimeMillis(),
+                size = file.length(),
+                mimeType = probe?.mimeType?.takeIf { it.isNotBlank() } ?: (mimeHint ?: "")
+            )
+        )
+    }
+
     private fun openCompleted(task: TaskEntity, file: File) {
         try {
             val intent = android.content.Intent(context, MainActivity::class.java).apply {

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,10 +65,6 @@ import com.flowget.app.ui.theme.FlowTokens
 import kotlin.math.abs
 
 private val PlayerSpeedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
-private val SheetScrim = Color(0xB3030812)
-private val SheetTop = Color(0xFF111E32)
-private val SheetBottom = Color(0xFF080F1B)
-private val SheetTextMuted = Color(0xFFA8BBD5)
 
 /** 播放设置底部面板：替代旧版堆叠按钮 AlertDialog，分组展示播放/画面/字幕/更多。 */
 @Composable
@@ -121,7 +118,7 @@ fun PlayerSettingsSheet(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(SheetScrim)
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
                 .pointerInput(Unit) { detectTapGestures { onDismiss() } }
         ) {
             BoxWithConstraints(
@@ -137,12 +134,12 @@ fun PlayerSettingsSheet(
                         .fillMaxWidth(if (landscape) 0.78f else 1f)
                         .heightIn(max = maxSheetHeight)
                         .clip(shape)
-                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(SheetTop, SheetBottom)))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceContainerLow)))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), shape)
                         .pointerInput(Unit) { detectTapGestures { } }
                 ) {
                     Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(width = 38.dp, height = 4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.24f)))
+                        Box(Modifier.size(width = 38.dp, height = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)))
                     }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
@@ -156,16 +153,16 @@ fun PlayerSettingsSheet(
                         }
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("播放设置", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text(displayTitle.ifBlank { "正在播放" }, color = SheetTextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("播放设置", color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(displayTitle.ifBlank { "正在播放" }, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Box(
-                            Modifier.size(36.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
-                                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                            Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), CircleShape)
                                 .clickable(onClick = onDismiss),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(19.dp))
+                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f), modifier = Modifier.size(19.dp))
                         }
                     }
                     Column(
@@ -182,7 +179,7 @@ fun PlayerSettingsSheet(
                             if (playlistSize > 1) {
                                 Text(
                                     playlistCurrentName?.takeIf { it.isNotBlank() } ?: "第 ${playlistIndex + 1} 集",
-                                    color = Color.White.copy(alpha = 0.82f),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -213,9 +210,9 @@ fun PlayerSettingsSheet(
                                 Spacer(Modifier.height(12.dp))
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("播放倍速", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("播放倍速", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
-                                Text(formatSpeed(selectedSpeed), color = FlowTokens.CyanSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(formatSpeed(selectedSpeed), color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(Modifier.height(7.dp))
                             Row(
@@ -254,7 +251,7 @@ fun PlayerSettingsSheet(
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("画面缩放", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("画面缩放", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
                                 SheetValueBadge("${"%.2f".format(zoom)}x")
                             }
@@ -266,7 +263,7 @@ fun PlayerSettingsSheet(
                                 SheetIconPill(Icons.Default.RestartAlt, "重置画面", Modifier.weight(1f), onClick = onResetFrame)
                             }
                             if (rotation != 0) {
-                                Text("当前旋转 ${rotation}°", color = SheetTextMuted, fontSize = 10.5.sp, modifier = Modifier.padding(top = 7.dp))
+                                Text("当前旋转 ${rotation}°", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, modifier = Modifier.padding(top = 7.dp))
                             }
                         }
 
@@ -288,7 +285,7 @@ fun PlayerSettingsSheet(
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("字幕字号", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("字幕字号", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
                                 SheetValueBadge("${"%.1f".format(localSubtitleSize)}x")
                             }
@@ -298,7 +295,7 @@ fun PlayerSettingsSheet(
                                 range = 0.7f..1.8f
                             )
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("字幕位置", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("字幕位置", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
                                 SheetValueBadge("${localSubtitlePosition}%")
                             }
@@ -309,7 +306,7 @@ fun PlayerSettingsSheet(
                             )
                             Spacer(Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("字幕颜色", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("字幕颜色", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
                                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                     SheetPill(
@@ -390,7 +387,7 @@ fun PlayerSpeedChooser(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .background(SheetScrim)
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
                 .pointerInput(Unit) { detectTapGestures { onDismiss() } },
             contentAlignment = Alignment.Center
         ) {
@@ -400,23 +397,23 @@ fun PlayerSpeedChooser(
                     .widthIn(max = 380.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(26.dp))
-                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(SheetTop, SheetBottom)))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceContainerLow)))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(26.dp))
                     .pointerInput(Unit) { detectTapGestures { } }
                     .padding(18.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("播放倍速", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text("当前 ${formatSpeed(playbackSpeed)}", color = SheetTextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                        Text("播放倍速", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text("当前 ${formatSpeed(playbackSpeed)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                     Box(
-                        Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                        Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), CircleShape)
                             .clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f), modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -444,17 +441,17 @@ private fun SheetSection(title: String, badge: String?, content: @Composable () 
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.045f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .border(1.dp, MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
             .padding(horizontal = 13.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Box(Modifier.size(width = 3.dp, height = 13.dp).clip(CircleShape).background(FlowTokens.Cyan))
+            Box(Modifier.size(width = 3.dp, height = 13.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
             Spacer(Modifier.width(7.dp))
-            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             if (!badge.isNullOrBlank()) {
                 Spacer(Modifier.weight(1f))
-                Text(badge, color = SheetTextMuted, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(badge, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.height(11.dp))
@@ -472,15 +469,15 @@ private fun SheetPill(
     onClick: () -> Unit
 ) {
     val bg = when {
-        !enabled -> Color.White.copy(alpha = 0.025f)
-        selected -> FlowTokens.Cyan.copy(alpha = 0.16f)
-        else -> Color.White.copy(alpha = 0.06f)
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
     }
-    val borderColor = if (selected && enabled) FlowTokens.Cyan.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.10f)
+    val borderColor = if (selected && enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
     val textColor = when {
-        !enabled -> Color.White.copy(alpha = 0.28f)
-        selected -> FlowTokens.CyanSoft
-        else -> Color.White.copy(alpha = 0.86f)
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
     }
     Row(
         modifier = modifier
@@ -494,7 +491,7 @@ private fun SheetPill(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leadingDot != null) {
-            Box(Modifier.size(9.dp).clip(CircleShape).background(leadingDot).border(1.dp, Color.Black.copy(alpha = 0.18f), CircleShape))
+            Box(Modifier.size(9.dp).clip(CircleShape).background(leadingDot).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
             Spacer(Modifier.width(5.dp))
         }
         Text(text, color = textColor, fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
@@ -509,9 +506,9 @@ private fun SheetIconPill(
     selected: Boolean = false,
     onClick: () -> Unit
 ) {
-    val bg = if (selected) FlowTokens.Cyan.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f)
-    val borderColor = if (selected) FlowTokens.Cyan.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.10f)
-    val tint = if (selected) FlowTokens.CyanSoft else Color.White.copy(alpha = 0.88f)
+    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
     Row(
         modifier = modifier
             .height(38.dp)
@@ -541,8 +538,8 @@ private fun SheetActionRow(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.045f))
-            .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -555,12 +552,12 @@ private fun SheetActionRow(
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White.copy(alpha = 0.92f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = SheetTextMuted, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
             }
         }
-        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.34f), modifier = Modifier.size(18.dp))
+        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), modifier = Modifier.size(18.dp))
     }
 }
 
@@ -574,7 +571,7 @@ private fun SheetSlider(
         value = value,
         onValueChange = onValueChange,
         range = range,
-        inactiveColor = Color.White.copy(alpha = 0.16f)
+        inactiveColor = MaterialTheme.colorScheme.outlineVariant
     )
 }
 
@@ -582,13 +579,13 @@ private fun SheetSlider(
 private fun SheetValueBadge(text: String) {
     Text(
         text,
-        color = FlowTokens.CyanSoft,
+        color = MaterialTheme.colorScheme.primary,
         fontSize = 11.5.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(FlowTokens.Cyan.copy(alpha = 0.12f))
-            .border(1.dp, FlowTokens.Cyan.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
             .padding(horizontal = 9.dp, vertical = 3.dp)
     )
 }

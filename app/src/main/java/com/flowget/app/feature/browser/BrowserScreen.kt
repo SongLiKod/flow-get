@@ -98,6 +98,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -238,6 +239,7 @@ fun BrowserScreen(
     var lastSniffCount by remember { mutableStateOf(0) }
 
     val currentSettings by rememberUpdatedState(settings)
+    val webBackgroundArgb = MaterialTheme.colorScheme.background.toArgb()
     val currentRules by rememberUpdatedState(rules)
     val currentPageUrl by rememberUpdatedState(currentTab.url)
     val currentTabRef by rememberUpdatedState(currentTab)
@@ -453,6 +455,7 @@ fun BrowserScreen(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            setBackgroundColor(webBackgroundArgb)
                             this.settings.javaScriptEnabled = true
                             this.settings.domStorageEnabled = true
                             this.settings.databaseEnabled = true
@@ -568,13 +571,14 @@ fun BrowserScreen(
                         }
                     },
                     update = { wv ->
+                        wv.setBackgroundColor(webBackgroundArgb)
                         wv.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA
                     }
                 )
 
                 if (currentTab.url.isBlank()) {
-                    // 导航主页
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    // 导航主页：显式铺主题背景，避免 WebView 默认黑底在浅色模式下透出
+                    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp)) {
                         Box(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(24.dp))

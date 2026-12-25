@@ -8,11 +8,14 @@ import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FeatureFlags
 import com.flowget.app.core.common.FlowResult
 import com.flowget.app.core.common.FLog
+import com.flowget.app.core.common.HeadersJson
 import com.flowget.app.core.network.HttpClientFactory
 import com.flowget.app.core.network.RequestDecorator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 data class ShortVideoResult(
     val platform: String,
@@ -188,7 +191,8 @@ class ShortVideoParser(private val apiRepo: ApiConfigRepository? = null) {
             val allApis = apiRepo?.listAll().orEmpty()
             val host = extractHost(rawUrl)
             val videoApis = allApis.filter {
-                it.category == ApiCategories.VIDEO && it.enabled && it.method != "PAGE" && (apiRepo?.matchesHost(it, host) == true)
+                it.category == ApiCategories.VIDEO && it.id != "builtin_video_page" && it.enabled && it.method != "PAGE" &&
+                    (apiRepo?.matchesHost(it, host) == true)
             }.sortedWith(compareByDescending<ApiConfig> { it.domains.isNotBlank() }.thenBy { it.sortOrder }.thenBy { it.name })
             for (api in videoApis) {
                 try {
@@ -211,29 +215,17 @@ class ShortVideoParser(private val apiRepo: ApiConfigRepository? = null) {
                     lastApiError = "${api.name} 失败：${e.message ?: "网络错误"}"
                 }
             }
-            val pageParserEnabled = apiRepo == null || allApis.firstOrNull { it.id == "builtin_video_page" }?.enabled == true
+            val pageApi = allApis.firstOrNull { it.id == "builtin_video_page" }
+            val pageParserEnabled = apiRepo == null || pageApi?.enabled == true
             if (!pageParserEnabled) {
                 return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, lastApiError ?: "未启用视频解析 API 或内置页面解析")
             }
-            var current = rawUrl
-            var html = ""
-            var finalUrl = rawUrl
-            // 跟踪短链重定向（最多 5 次）
-            for (i in 0 until 5) {
-                val req = RequestDecorator.decorate(Request.Builder().url(current).get(), current).build()
-                client.newCall(req).execute().use { resp ->
-                    finalUrl = resp.request.url.toString()
-                    if (resp.isRedirect) {
-                        val loc = resp.header("Location")
-                        if (!loc.isNullOrBlank()) { current = java.net.URI(current).resolve(loc).toString(); return@use }
-                    }
-                    html = resp.body?.string().orEmpty()
-                    return@use
-                }
-                if (html.isNotEmpty()) break
-            }
+            val (finalUrl, html) = fetchPageWithConfig(apiRepo?.let { pageApi }, rawUrl)
             val finalHost = extractHost(finalUrl)
-            val adapter = AdapterRegistry.adapterFor(finalHost) ?: AdapterRegistry.list().first()
+            val rawHost = extractHost(rawUrl)
+            val adapter = AdapterRegistry.list().firstOrNull {
+                it.id != "general" && (it.matches(finalHost) || it.matches(rawHost))
+            } ?: AdapterRegistry.list().first()
             val result = adapter.parse(finalUrl, html)
             if (result != null) {
                 FlowResult.Success(result)
@@ -244,6 +236,48 @@ class ShortVideoParser(private val apiRepo: ApiConfigRepository? = null) {
         } catch (e: Exception) {
             FLog.w("SHORT", "parse failed: ${e.message}")
             FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, e.message ?: "解析失败，可回退到普通媒体嗅探或录制兜底")
+        }
+    }
+
+    /** 按 API 管理中的内置短视频页面解析配置抓取页面；默认 {url} 直接请求分享链接。 */
+    private fun fetchPageWithConfig(api: ApiConfig?, rawUrl: String): Pair<String, String> {
+        val template = api?.endpointTemplate?.takeIf { it.isNotBlank() } ?: "{url}"
+        val vars = mapOf(
+            "url" to rawUrl,
+            "share_url" to rawUrl,
+            "final_url" to rawUrl,
+            "keyword" to rawUrl,
+            "query" to rawUrl
+        )
+        val fetchUrl = if (template.trim() in setOf("{url}", "{url_raw}", "{share_url}", "{share_url_raw}", "{final_url}")) {
+            rawUrl
+        } else ApiHttp.render(template, vars)
+        val method = api?.method?.uppercase()?.takeIf { it == "GET" || it == "POST" } ?: "GET"
+        val customHeaders = api?.headersJson?.takeIf { it.isNotBlank() }?.let { HeadersJson.parseObject(it) }
+        val builder = Request.Builder().url(fetchUrl)
+        if (method == "POST") {
+            val bodyText = ApiHttp.render(api?.bodyTemplate.orEmpty(), vars)
+            val contentType = customHeaders?.optString("Content-Type")?.takeIf { it.isNotBlank() } ?: "application/json; charset=utf-8"
+            builder.post(bodyText.toRequestBody(contentType.toMediaType()))
+        } else {
+            builder.get()
+        }
+        if (customHeaders == null || customHeaders.optString("User-Agent").isBlank()) {
+            builder.header("User-Agent", HttpClientFactory.currentUserAgent())
+        }
+        if (customHeaders == null || customHeaders.optString("Accept").isBlank()) {
+            builder.header("Accept", "text/html,application/json,*/*")
+        }
+        if (customHeaders == null || customHeaders.optString("Accept-Encoding").isBlank()) {
+            builder.header("Accept-Encoding", "identity")
+        }
+        customHeaders?.keys()?.forEach { key ->
+            val value = customHeaders.optString(key)
+            if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("页面解析请求返回 HTTP ${resp.code}")
+            return resp.request.url.toString() to (resp.body?.string().orEmpty())
         }
     }
 }

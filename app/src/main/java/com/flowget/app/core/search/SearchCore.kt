@@ -118,6 +118,11 @@ class ConfigurableSearchSource(
     private val configJson: String
 ) : SearchSource {
     private val client = HttpClientFactory.shared()
+    private val btTrackers = listOf(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce"
+    )
 
     override suspend fun search(keyword: String, page: Int): List<SearchItem> = withContext(Dispatchers.IO) {
         val cfg = HeadersJson.parseObject(configJson) ?: JSONObject()
@@ -158,7 +163,17 @@ class ConfigurableSearchSource(
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val title = field(obj, "title").ifBlank { field(obj, "name") }
-            val entry = field(obj, "magnet").ifBlank { field(obj, "link") }.ifBlank { field(obj, "url") }
+            val rawEntry = field(obj, "magnet").ifBlank { field(obj, "link") }.ifBlank { field(obj, "url") }
+            val hashField = field(obj, "infoHash").ifBlank {
+                obj.optString("infohash").ifBlank { obj.optString("info_hash").ifBlank { obj.optString("hash") } }
+            }
+            val hash = normalizeInfoHash(hashField) ?: normalizeInfoHash(rawEntry) ?: extractInfoHash(rawEntry)
+            val entry = when {
+                rawEntry.startsWith("magnet:", true) -> rawEntry
+                hash != null && (type == SourceType.BT || rawEntry.isBlank() || normalizeInfoHash(rawEntry) != null) ->
+                    com.flowget.app.core.bt.TorrentParser.buildMagnet(hash, title, btTrackers)
+                else -> rawEntry
+            }
             if (entry.isBlank()) continue
             val typeDetected = when {
                 entry.startsWith("magnet:", true) -> ResultType.BT
@@ -225,6 +240,32 @@ class ConfigurableSearchSource(
                 )
             )
         }
+        // BT 索引页常见只暴露 40 位 InfoHash 的锚点
+        if (type == SourceType.BT) {
+            val seen = out.mapNotNull { it.infoHash?.lowercase() }.toMutableSet()
+            Regex("""\b([0-9a-fA-F]{40})\b""").findAll(unescaped).forEach { m ->
+                val hash = m.groupValues[1].lowercase()
+                if (!seen.add(hash)) return@forEach
+                val ctxStart = (m.range.first - 220).coerceAtLeast(0)
+                val ctxEnd = (m.range.last + 220).coerceAtMost(unescaped.length)
+                val context = unescaped.substring(ctxStart, ctxEnd)
+                if (!Regex("""magnet|btih|info_hash|/torrent/|/info/|种子|磁力|torrent""", RegexOption.IGNORE_CASE).containsMatchIn(context)) return@forEach
+                val anchor = Regex(""">([^<>]{3,140})</a>""").findAll(context)
+                    .map { Jsoup.parse(it.groupValues[1]).text().trim() }
+                    .firstOrNull { it.length >= 3 && !it.equals("magnet", true) && !it.matches(Regex("[0-9a-fA-F]{40}")) && !it.startsWith("http") }
+                val title = anchor ?: keyword
+                val size = parseSize(context)
+                val seeds = Regex("""(?:seeders?|seeds?|做种)\s*[:：]?\s*(\d{1,6})""", RegexOption.IGNORE_CASE).find(context)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val magnet = com.flowget.app.core.bt.TorrentParser.buildMagnet(hash, title, btTrackers)
+                out.add(
+                    SearchItem(
+                        type = ResultType.BT, title = title, size = size, seeds = seeds, source = name, entry = magnet,
+                        sourceName = name, infoHash = hash, relevance = relevance(keyword, title),
+                        fileType = fileTypeOf(title)
+                    )
+                )
+            }
+        }
         // 直链/媒体/网盘链接
         Regex("href=[\"'](https?://[^\"']+)[\"'][^>]*>([^<>]{2,160})</a>", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { m ->
             val link = m.groupValues[1]
@@ -256,12 +297,12 @@ class ConfigurableSearchSource(
             val parser = factory.newPullParser(); parser.setInput(body.reader())
             var event = parser.eventType
             var inItem = false
-            var title = ""; var link = ""; var magnet = ""; var size = 0L; var seeds = 0; var date = ""
+            var title = ""; var link = ""; var magnet = ""; var infoHash = ""; var size = 0L; var seeds = 0; var date = ""
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG) {
                     val tag = parser.name.substringAfter(':').lowercase()
                     when (tag) {
-                        "item" -> { inItem = true; title = ""; link = ""; magnet = ""; size = 0; seeds = 0; date = "" }
+                        "item" -> { inItem = true; title = ""; link = ""; magnet = ""; infoHash = ""; size = 0; seeds = 0; date = "" }
                         "title" -> if (inItem) title = parser.nextText().trim()
                         "link" -> if (inItem) link = parser.nextText().trim()
                         "guid" -> if (inItem && link.isBlank()) link = parser.nextText().trim()
@@ -280,10 +321,15 @@ class ConfigurableSearchSource(
                         "pubdate" -> if (inItem) date = parser.nextText().trim()
                         "size" -> if (inItem) size = parser.nextText().trim().toLongOrNull() ?: size
                         "seeders" -> if (inItem) seeds = parser.nextText().trim().toIntOrNull() ?: seeds
+                        "infohash" -> if (inItem) infoHash = parser.nextText().trim()
                     }
                 } else if (event == XmlPullParser.END_TAG && parser.name.substringAfter(':').lowercase() == "item") {
                     inItem = false
-                    val entry = magnet.ifBlank { link }
+                    val rawEntry = magnet.ifBlank { link }
+                    val hash = normalizeInfoHash(infoHash) ?: normalizeInfoHash(link) ?: extractInfoHash(magnet)
+                    val entry = if (!rawEntry.startsWith("magnet", true) && hash != null) {
+                        com.flowget.app.core.bt.TorrentParser.buildMagnet(hash, title, btTrackers)
+                    } else rawEntry
                     if (entry.isNotBlank()) {
                         val isMagnet = entry.startsWith("magnet", true)
                         out.add(
@@ -323,6 +369,13 @@ class ConfigurableSearchSource(
     private fun extractInfoHash(text: String): String? {
         val m = Regex("urn:btih:([A-Za-z0-9]{32,40})", RegexOption.IGNORE_CASE).find(text) ?: return null
         return com.flowget.app.core.bt.TorrentParser.normalizeHash(m.groupValues[1])
+    }
+
+    private fun normalizeInfoHash(text: String): String? {
+        val t = text.trim()
+        if (t.matches(Regex("[0-9a-fA-F]{40}"))) return t.lowercase()
+        if (t.matches(Regex("[A-Za-z2-7]{32}"))) return com.flowget.app.core.bt.TorrentParser.normalizeHash(t)
+        return extractInfoHash(t)
     }
 
     private fun parseSize(text: String): Long {

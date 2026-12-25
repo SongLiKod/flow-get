@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,6 +85,10 @@ fun PlayerSeekBar(
     var dragging by remember { mutableStateOf(false) }
     val latestPreviewCallback = rememberUpdatedState(onPreviewSeek)
     val latestSeekCallback = rememberUpdatedState(onSeek)
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val surface = MaterialTheme.colorScheme.surface
 
     BoxWithConstraints(
         modifier = modifier
@@ -132,14 +137,14 @@ fun PlayerSeekBar(
             val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.18f),
+                color = onSurface.copy(alpha = 0.18f),
                 topLeft = Offset(0f, top),
                 size = Size(width, trackHeight),
                 cornerRadius = radius
             )
             if (isPartialProxy && playableFraction < 0.999f) {
                 drawRoundRect(
-                    color = FlowTokens.Cyan.copy(alpha = 0.22f),
+                    color = secondary.copy(alpha = 0.22f),
                     topLeft = Offset(0f, top),
                     size = Size(width * playableFraction, trackHeight),
                     cornerRadius = radius
@@ -148,7 +153,7 @@ fun PlayerSeekBar(
             val shownBuffered = if (isPartialProxy) minOf(bufferedFraction, playableFraction) else bufferedFraction
             if (shownBuffered > 0f) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.34f),
+                    color = onSurface.copy(alpha = 0.32f),
                     topLeft = Offset(0f, top),
                     size = Size(width * shownBuffered, trackHeight),
                     cornerRadius = radius
@@ -172,7 +177,7 @@ fun PlayerSeekBar(
             if (isPartialProxy && playableFraction < 0.999f) {
                 val edgeX = width * playableFraction
                 drawLine(
-                    color = FlowTokens.CyanSoft.copy(alpha = 0.9f),
+                    color = secondary.copy(alpha = 0.9f),
                     start = Offset(edgeX, top - 3.dp.toPx()),
                     end = Offset(edgeX, top + trackHeight + 3.dp.toPx()),
                     strokeWidth = 1.5.dp.toPx(),
@@ -182,12 +187,12 @@ fun PlayerSeekBar(
             val thumbX = width * playedFraction
             val thumbRadius = if (dragging) 8.dp.toPx() else 6.dp.toPx()
             if (dragging) {
-                drawCircle(FlowTokens.CyanSoft.copy(alpha = 0.24f), radius = thumbRadius + 8.dp.toPx(), center = Offset(thumbX, centerY))
+                drawCircle(secondary.copy(alpha = 0.24f), radius = thumbRadius + 8.dp.toPx(), center = Offset(thumbX, centerY))
             }
-            drawCircle(Color.Black.copy(alpha = 0.35f), radius = thumbRadius + 1.5.dp.toPx(), center = Offset(thumbX, centerY + 1.dp.toPx()))
+            drawCircle(Color.Black.copy(alpha = 0.28f), radius = thumbRadius + 1.5.dp.toPx(), center = Offset(thumbX, centerY + 1.dp.toPx()))
             drawCircle(Color.White, radius = thumbRadius, center = Offset(thumbX, centerY))
             if (dragging) {
-                drawCircle(FlowTokens.Cyan, radius = thumbRadius * 0.42f, center = Offset(thumbX, centerY))
+                drawCircle(primary, radius = thumbRadius * 0.42f, center = Offset(thumbX, centerY))
             }
         }
         if (dragging) {
@@ -199,14 +204,14 @@ fun PlayerSeekBar(
                     .offset(x = bubbleX, y = 0.dp)
                     .width(bubbleWidth)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xF20A1322))
-                    .border(1.dp, FlowTokens.Cyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .background(surface.copy(alpha = 0.96f))
+                    .border(1.dp, primary.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                     .padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     Formatters.duration(displayMs),
-                    color = Color.White,
+                    color = onSurface,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
@@ -243,18 +248,21 @@ fun PlayerBottomPanel(
     val totalMs = (if (durationMs > 0) durationMs else maxSeekMs).coerceAtLeast(1L)
     val shownMs = (previewSeekMs ?: positionMs).coerceIn(0L, totalMs)
     val compact = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val primary = MaterialTheme.colorScheme.primary
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Text(
                 Formatters.duration(shownMs),
-                color = Color.White,
+                color = onSurface,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.width(5.dp))
             Text(
                 "/ ${Formatters.duration(totalMs)}",
-                color = Color.White.copy(alpha = 0.56f),
+                color = muted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 1.dp)
             )
@@ -263,19 +271,19 @@ fun PlayerBottomPanel(
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(FlowTokens.Cyan.copy(alpha = 0.14f))
-                        .border(1.dp, FlowTokens.Cyan.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                        .background(primary.copy(alpha = 0.12f))
+                        .border(1.dp, primary.copy(alpha = 0.26f), RoundedCornerShape(999.dp))
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(FlowTokens.CyanSoft))
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(primary))
                     Spacer(Modifier.width(5.dp))
-                    Text("可播 ${Formatters.duration(maxSeekMs)}", color = FlowTokens.CyanSoft, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    Text("可播 ${Formatters.duration(maxSeekMs)}", color = primary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                 }
             } else {
                 Text(
                     "剩余 -${Formatters.duration((totalMs - shownMs).coerceAtLeast(0L))}",
-                    color = Color.White.copy(alpha = 0.56f),
+                    color = muted,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(bottom = 1.dp)
                 )
@@ -300,8 +308,8 @@ fun PlayerBottomPanel(
                     Modifier
                         .size(if (compact) 60.dp else 66.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                         .clickable(onClick = onTogglePlay),
                     contentAlignment = Alignment.Center
                 ) {
@@ -383,12 +391,12 @@ private fun PlayerTransportButton(icon: ImageVector, description: String, modifi
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(25.dp))
+        Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(25.dp))
     }
 }
 
@@ -403,18 +411,18 @@ private fun PlayerActionPill(
         modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.86f), modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(4.dp))
         }
-        Text(text, color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(text, color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -431,16 +439,16 @@ fun PlayerTopActionButton(
         modifier = modifier
             .height(38.dp)
             .clip(RoundedCornerShape(13.dp))
-            .background(Color(0x66101A2B))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(13.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = if (label == null) 9.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
         if (!label.isNullOrBlank()) {
             Spacer(Modifier.width(4.dp))
-            Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }

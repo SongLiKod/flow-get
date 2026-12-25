@@ -68,10 +68,12 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
             name = "内置短视频页面解析",
             category = ApiCategories.VIDEO,
             provider = "page",
-            method = "PAGE",
+            domains = "douyin.com, iesdouyin.com, kuaishou.com, chenzhongtech.com, gifshow.com, xiaohongshu.com, xhslink.com, bilibili.com, b23.tv, channels.weixin.qq.com",
+            method = "GET",
+            endpointTemplate = "{url}",
             enabled = true,
             builtin = true,
-            description = "内置页面解析兜底（无需外部 API）",
+            description = "请求分享页并解析视频直链；默认 {url}（变量为分享链接），可改为代理/镜像地址；变量：{url} {url_raw} {share_url}",
             sortOrder = 0
         ),
         ApiConfig(
@@ -79,10 +81,12 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
             name = "内置网盘页面解析",
             category = ApiCategories.NETDISK,
             provider = "page",
-            method = "PAGE",
+            domains = "pan.baidu.com, pan.quark.cn, alipan.com, 115.com, cloud.189.cn, lanzou.com",
+            method = "GET",
+            endpointTemplate = "{url}",
             enabled = true,
             builtin = true,
-            description = "内置分享页解析兜底（无需外部 API）",
+            description = "请求分享页并解析文件列表/直链；默认 {url}（已带提取码），可改为代理/解析接口；变量：{url} {url_raw} {share_url} {code} {pwd} {provider}",
             sortOrder = 0
         ),
         ApiConfig(
@@ -327,7 +331,26 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
     }
 
     fun parseForUi(json: String, settings: AppSettings): List<ApiConfig> =
-        if (json.isBlank()) defaults(settings) else parse(json)
+        if (json.isBlank()) defaults(settings) else migrateLegacy(parse(json), settings)
+
+    /** 兼容旧版 PAGE 模式的内置页面解析：升级为可查看、可编辑的 GET {url} 配置。 */
+    private fun migrateLegacy(list: List<ApiConfig>, settings: AppSettings): List<ApiConfig> {
+        val defMap = defaults(settings).associateBy { it.id }
+        return list.map { api ->
+            if ((api.id == "builtin_video_page" || api.id == "builtin_netdisk_page") &&
+                (api.method == "PAGE" || api.endpointTemplate.isBlank())
+            ) {
+                val def = defMap[api.id]
+                api.copy(
+                    method = "GET",
+                    endpointTemplate = "{url}",
+                    provider = api.provider.ifBlank { "page" },
+                    domains = api.domains.ifBlank { def?.domains.orEmpty() },
+                    description = def?.description ?: api.description
+                )
+            } else api
+        }
+    }
 
     fun encode(list: List<ApiConfig>): String {
         val arr = JSONArray()
@@ -353,7 +376,7 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
     }
 
     fun onSettings(settings: AppSettings) {
-        cache = if (settings.apiConfigsJson.isBlank()) defaults(settings) else parse(settings.apiConfigsJson)
+        cache = if (settings.apiConfigsJson.isBlank()) defaults(settings) else migrateLegacy(parse(settings.apiConfigsJson), settings)
     }
 
     fun cachedList(): List<ApiConfig> = cache
@@ -368,13 +391,17 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
         if (s.apiConfigsJson.isBlank()) {
             saveAll(defaults(s))
         } else {
-            cache = parse(s.apiConfigsJson)
+            val parsed = parse(s.apiConfigsJson)
+            val migrated = migrateLegacy(parsed, s)
+            cache = migrated
+            if (migrated != parsed) saveAll(migrated)
         }
     }
 
     suspend fun listAll(): List<ApiConfig> {
         val s = settingsRepo.snapshot()
-        val list = if (s.apiConfigsJson.isBlank()) defaults(s) else parse(s.apiConfigsJson)
+        val raw = if (s.apiConfigsJson.isBlank()) defaults(s) else parse(s.apiConfigsJson)
+        val list = migrateLegacy(raw, s)
         cache = list
         return list
     }
@@ -390,9 +417,11 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
         if (config.name.isBlank()) return "请填写 API 名称"
         if (!ApiCategories.isValid(config.category)) return "未知 API 分类"
         if (config.method != "PAGE") {
-            if (config.endpointTemplate.isBlank()) return "请填写接口地址模板"
-            if (!config.endpointTemplate.startsWith("http://", true) && !config.endpointTemplate.startsWith("https://", true)) {
-                return "接口地址需以 http:// 或 https:// 开头"
+            val template = config.endpointTemplate.trim()
+            if (template.isBlank()) return "请填写接口地址模板"
+            val variableStart = listOf("{url}", "{url_raw}", "{share_url}", "{share_url_raw}", "{final_url}").any { template.startsWith(it) }
+            if (!variableStart && !template.startsWith("http://", true) && !template.startsWith("https://", true)) {
+                return "接口地址需以 http(s):// 或 {url} 等变量开头"
             }
         }
         if ((config.category == ApiCategories.ENGINE || config.category == ApiCategories.INDEX) && config.provider.isBlank()) {
@@ -434,6 +463,18 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
         val s = settingsRepo.snapshot()
         val custom = listAll().filterNot { it.builtin }
         saveAll(custom + defaults(s))
+    }
+
+    /** 重置单个 API 为默认配置（需要是内置默认条目）。 */
+    suspend fun resetEntry(id: String): FlowResult<Unit> {
+        val s = settingsRepo.snapshot()
+        val def = defaults(s).firstOrNull { it.id == id }
+            ?: return FlowResult.Failure(ErrorCode.TASK_PARSE_LINK, "该 API 没有默认配置")
+        val list = listAll().toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) list[idx] = def else list.add(def)
+        saveAll(list)
+        return FlowResult.Success(Unit)
     }
 
     suspend fun upsertPrimaryEndpoint(

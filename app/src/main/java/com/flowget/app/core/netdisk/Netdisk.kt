@@ -9,11 +9,14 @@ import com.flowget.app.core.api.ApiHttp
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FLog
 import com.flowget.app.core.common.FlowResult
+import com.flowget.app.core.common.HeadersJson
 import com.flowget.app.core.network.HttpClientFactory
 import com.flowget.app.core.network.RequestDecorator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -179,7 +182,8 @@ class NetdiskService(
             val allApis = apiRepo?.listAll().orEmpty()
             var lastApiError: String? = null
             val netdiskApis = allApis.filter {
-                it.category == ApiCategories.NETDISK && it.enabled && it.method != "PAGE" && providerMatches(it, link.provider)
+                it.category == ApiCategories.NETDISK && it.id != "builtin_netdisk_page" && it.enabled &&
+                    it.method != "PAGE" && providerMatches(it, link.provider)
             }.sortedWith(compareByDescending<ApiConfig> { it.provider.isNotBlank() && !it.provider.equals("ANY", true) }.thenBy { it.sortOrder }.thenBy { it.name })
             for (api in netdiskApis) {
                 try {
@@ -200,7 +204,8 @@ class NetdiskService(
                     lastApiError = "${api.name} 失败：${e.message ?: "网络错误"}"
                 }
             }
-            val pageParserEnabled = apiRepo == null || allApis.firstOrNull { it.id == "builtin_netdisk_page" }?.enabled == true
+            val pageApi = allApis.firstOrNull { it.id == "builtin_netdisk_page" }
+            val pageParserEnabled = apiRepo == null || pageApi?.enabled == true
             if (!pageParserEnabled) {
                 return@withContext NetdiskParseResult(
                     link,
@@ -208,13 +213,46 @@ class NetdiskService(
                     officialFlowUrl = link.officialUrl
                 )
             }
-            val builder = Request.Builder().url(urlWithCode).get()
-                .header("User-Agent", HttpClientFactory.currentUserAgent())
-                .header("Referer", link.provider.loginUrl)
-            if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
+            val template = apiRepo?.let { pageApi?.endpointTemplate?.takeIf { it.isNotBlank() } } ?: "{url}"
+            val vars = mapOf(
+                "url" to urlWithCode,
+                "share_url" to link.url,
+                "code" to code.orEmpty(),
+                "pwd" to code.orEmpty(),
+                "provider" to link.provider.name
+            )
+            val fetchUrl = if (template.trim() in setOf("{url}", "{url_raw}", "{share_url}", "{share_url_raw}")) {
+                urlWithCode
+            } else ApiHttp.render(template, vars)
+            val method = if (apiRepo == null) "GET" else (pageApi?.method?.uppercase()?.takeIf { it == "GET" || it == "POST" } ?: "GET")
+            val customHeaders = if (apiRepo == null) null else pageApi?.headersJson?.takeIf { it.isNotBlank() }?.let { HeadersJson.parseObject(it) }
+            val builder = Request.Builder().url(fetchUrl)
+            if (method == "POST") {
+                val bodyText = ApiHttp.render(pageApi?.bodyTemplate.orEmpty(), vars)
+                val contentType = customHeaders?.optString("Content-Type")?.takeIf { it.isNotBlank() } ?: "application/json; charset=utf-8"
+                builder.post(bodyText.toRequestBody(contentType.toMediaType()))
+            } else {
+                builder.get()
+            }
+            if (customHeaders == null || customHeaders.optString("User-Agent").isBlank()) {
+                builder.header("User-Agent", HttpClientFactory.currentUserAgent())
+            }
+            if (customHeaders == null || customHeaders.optString("Referer").isBlank()) {
+                builder.header("Referer", link.provider.loginUrl)
+            }
+            if (!cookies.isNullOrBlank() && (customHeaders == null || customHeaders.optString("Cookie").isBlank())) {
+                builder.header("Cookie", cookies)
+            }
+            if (customHeaders == null || customHeaders.optString("Accept-Encoding").isBlank()) {
+                builder.header("Accept-Encoding", "identity")
+            }
+            customHeaders?.keys()?.forEach { key ->
+                val value = customHeaders.optString(key)
+                if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
+            }
             val html = client.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext NetdiskParseResult(
-                    link, restrictedReason = "官方分享页返回 HTTP ${resp.code}，可能链接失效或需要登录" + (lastApiError?.let { "；API：$it" } ?: ""),
+                    link, restrictedReason = "网盘解析页返回 HTTP ${resp.code}，可能链接失效或需要登录" + (lastApiError?.let { "；API：$it" } ?: ""),
                     needLogin = resp.code == 401 || resp.code == 403, officialFlowUrl = link.officialUrl
                 )
                 resp.body?.string().orEmpty()

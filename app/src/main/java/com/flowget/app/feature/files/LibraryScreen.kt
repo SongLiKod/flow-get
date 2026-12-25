@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -69,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +110,7 @@ import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.IosLargeTitle
 import com.flowget.app.feature.common.InputDialog
 import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.feature.common.MediaCover
 import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.TagBadge
@@ -125,7 +129,7 @@ private val LIB_TABS = listOf("媒体库", "文件", "私密空间")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit) {
-    var tab by remember { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(0) }
     var exportFile by remember { mutableStateOf<File?>(null) }
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -199,7 +203,22 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
+    var showVaultUnlock by remember { mutableStateOf(false) }
     val file = remember(item.path) { File(item.path) }
+    fun moveToVault() {
+        if (!file.exists()) { vm.toast("文件不存在，可能已被移动"); return }
+        scope.launch {
+            vm.toast("正在加密移入私密空间…")
+            when (val res = vm.container.vaultStore.moveIn(file)) {
+                is FlowResult.Success -> {
+                    vm.db.mediaDao().deleteByPath(item.path)
+                    vm.toast("已移入私密空间（加密存储）")
+                }
+                is FlowResult.Failure -> vm.toast("移入失败：${res.detail ?: res.code.title}")
+                else -> { }
+            }
+        }
+    }
     val kindLabel = when (item.kind) { "VIDEO" -> "视频"; "AUDIO" -> "音频"; "IMAGE" -> "图片"; "DOC" -> "文档"; else -> item.kind }
     Surface(
         modifier = Modifier.fillMaxWidth().clickable {
@@ -213,19 +232,14 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (item.kind == "IMAGE" && file.exists()) {
-                var bmp by remember(item.path) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                LaunchedEffect(item.path) {
-                    bmp = withContext(Dispatchers.IO) {
-                        try {
-                            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                            BitmapFactory.decodeFile(item.path, opts)
-                        } catch (_: Throwable) { null }
-                    }
-                }
-                val b = bmp
-                if (b != null) Image(bitmap = b.asImageBitmap(), contentDescription = null, modifier = Modifier.size(66.dp).clip(RoundedCornerShape(14.dp)))
-                else Box(Modifier.size(66.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.InsertDriveFile, null) }
+            if ((item.kind == "VIDEO" || item.kind == "IMAGE") && file.exists()) {
+                MediaCover(
+                    file = file,
+                    kind = item.kind,
+                    durationMs = item.duration,
+                    modifier = Modifier.width(96.dp).height(66.dp),
+                    cornerRadius = 14
+                )
             } else {
                 Box(
                     Modifier
@@ -274,18 +288,18 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
                     DropdownMenuItem(text = { Text("清除此播放记录") }, onClick = { menu = false; scope.launch { vm.container.playbackHistory.savePosition(item.id, 0); vm.toast("已清除续播位置") } })
                     DropdownMenuItem(text = { Text("移入私密空间", color = MaterialTheme.colorScheme.error) }, onClick = {
                         menu = false
-                        if (!vm.container.vaultStore.isUnlocked()) vm.toast("请先在「私密空间」验证解锁后再移入")
-                        else scope.launch {
-                            when (val res = vm.container.vaultStore.moveIn(file)) {
-                                is FlowResult.Success -> { vm.db.mediaDao().deleteByPath(item.path); vm.toast("已移入私密空间（加密存储）") }
-                                is FlowResult.Failure -> vm.toast("移动失败：${res.detail ?: res.code.title}")
-                                else -> { }
-                            }
-                        }
+                        if (vm.container.vaultStore.isUnlocked()) moveToVault() else showVaultUnlock = true
                     })
                 }
             }
         }
+    }
+    if (showVaultUnlock) {
+        VaultUnlockDialog(
+            vm = vm,
+            onUnlocked = { showVaultUnlock = false; moveToVault() },
+            onDismiss = { showVaultUnlock = false }
+        )
     }
 }
 
@@ -307,6 +321,23 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
     var extractTarget by remember { mutableStateOf<File?>(null) }
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     var menuTarget by remember { mutableStateOf<File?>(null) }
+    var vaultMoveFile by remember { mutableStateOf<File?>(null) }
+
+    fun moveFileToVault(f: File) {
+        if (!f.exists() || !f.isFile) { vm.toast("文件不存在，可能已被移动"); return }
+        scope.launch {
+            vm.toast("正在加密移入私密空间…")
+            when (val res = vm.container.vaultStore.moveIn(f)) {
+                is FlowResult.Success -> {
+                    refreshKey++
+                    vm.db.mediaDao().deleteByPath(f.absolutePath)
+                    vm.toast("已加密移入私密空间")
+                }
+                is FlowResult.Failure -> vm.toast("移入失败：${res.detail ?: res.code.title}")
+                else -> { }
+            }
+        }
+    }
 
     LaunchedEffect(currentDir, refreshKey) {
         withContext(Dispatchers.IO) {
@@ -370,21 +401,33 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                     }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(
-                            Brush.verticalGradient(
-                                if (f.isDirectory) listOf(FlowTokens.Blue, FlowTokens.Blue.copy(alpha = 0.7f))
-                                else listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
-                            )
-                        ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            if (f.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
-                            null,
-                            tint = if (f.isDirectory) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                    val fileCategory = remember(f.absolutePath, f.lastModified(), f.length()) {
+                        if (f.isDirectory) null else MediaTypeResolver.resolve(f)
+                    }
+                    if (fileCategory == MediaCategory.VIDEO || fileCategory == MediaCategory.IMAGE) {
+                        MediaCover(
+                            file = f,
+                            kind = if (fileCategory == MediaCategory.VIDEO) "VIDEO" else "IMAGE",
+                            modifier = Modifier.width(52.dp).height(40.dp),
+                            cornerRadius = 10
                         )
+                    } else {
+                        Box(
+                            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(
+                                Brush.verticalGradient(
+                                    if (f.isDirectory) listOf(FlowTokens.Blue, FlowTokens.Blue.copy(alpha = 0.7f))
+                                    else listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (f.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                                null,
+                                tint = if (f.isDirectory) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
@@ -467,14 +510,7 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                         if (isArchive(f)) FileMenuAction("解压") { extractTarget = f; menuTarget = null }
                         FileMenuAction("移入私密空间") {
                             menuTarget = null
-                            if (!vm.container.vaultStore.isUnlocked()) vm.toast("请先进入「私密空间」验证解锁")
-                            else scope.launch {
-                                when (val res = vm.container.vaultStore.moveIn(f)) {
-                                    is FlowResult.Success -> { refreshKey++; vm.db.mediaDao().deleteByPath(f.absolutePath); vm.toast("已加密移入私密空间") }
-                                    is FlowResult.Failure -> vm.toast("移入失败：${res.detail ?: res.code.title}")
-                                    else -> { }
-                                }
-                            }
+                            if (vm.container.vaultStore.isUnlocked()) moveFileToVault(f) else vaultMoveFile = f
                         }
                         FileMenuAction("删除文件", danger = true) { deleteTarget = f; menuTarget = null }
                     }
@@ -496,6 +532,17 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
 
     extractTarget?.let { f ->
         ExtractDialog(vm, file = f, onDismiss = { extractTarget = null }, onDone = { refreshKey++ })
+    }
+
+    vaultMoveFile?.let { f ->
+        VaultUnlockDialog(
+            vm = vm,
+            onUnlocked = {
+                vaultMoveFile = null
+                moveFileToVault(f)
+            },
+            onDismiss = { vaultMoveFile = null }
+        )
     }
 }
 
@@ -621,7 +668,8 @@ private fun VaultTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
     val context = LocalContext.current
     val activity = context.findActivity()
     val scope = rememberCoroutineScope()
-    val lifecycleOwner = LocalLifecycleOwner.current
+    // 使用 Activity 生命周期而不是导航条目生命周期：应用退到后台才自动锁定，应用内跳转播放预览返回不锁定
+    val activityLifecycleOwner = activity as? androidx.lifecycle.LifecycleOwner
     val entries by remember { vm.db.vaultDao().observeEntries() }.collectAsState(initial = emptyList())
     val auth = remember { vm.container.vaultStore.auth }
     var unlocked by remember { mutableStateOf(vm.container.vaultStore.isUnlocked()) }
@@ -632,20 +680,22 @@ private fun VaultTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
     var migration by remember { mutableStateOf<VaultProgress?>(null) }
     var busy by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
+    // 系统文件选择器会触发 ON_STOP；选文件/加密迁移期间不能自动锁定，否则返回后移入必然失败
+    val suppressAutoLock = remember { mutableStateOf(false) }
 
     // 进入私密空间时启用 FLAG_SECURE，离开时清除；退到后台自动重新锁定
-    DisposableEffect(Unit) {
+    DisposableEffect(activityLifecycleOwner) {
         activity?.let { VaultPrivacy.applySecureFlag(it, true) }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_STOP && !suppressAutoLock.value) {
                 vm.container.vaultStore.lock()
                 unlocked = false
                 password = ""
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
+        activityLifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            activityLifecycleOwner?.lifecycle?.removeObserver(observer)
             activity?.let { VaultPrivacy.applySecureFlag(it, false) }
         }
     }
@@ -658,7 +708,9 @@ private fun VaultTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            suppressAutoLock.value = false
+        } else {
             scope.launch {
                 busy = true; migration = VaultProgress(0, 0)
                 val tempDir = File(context.cacheDir, "vault_import").apply { mkdirs() }
@@ -672,7 +724,11 @@ private fun VaultTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                         else -> { }
                     }
                 } catch (t: Throwable) { vm.toast("移入失败：${t.message}") }
-                finally { try { tmp.delete() } catch (_: Throwable) { }; busy = false; migration = null }
+                finally {
+                    try { tmp.delete() } catch (_: Throwable) { }
+                    busy = false; migration = null
+                    suppressAutoLock.value = false
+                }
             }
         }
     }
@@ -731,7 +787,7 @@ private fun VaultTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
             else -> {
                 SectionCard(title = "私密文件（${entries.size} 个）") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { filePicker.launch("*/*") }, enabled = !busy) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("添加文件（加密移入）") }
+                        Button(onClick = { suppressAutoLock.value = true; filePicker.launch("*/*") }, enabled = !busy) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("添加文件（加密移入）") }
                         OutlinedButton(onClick = {
                             vm.container.vaultStore.lock(); unlocked = false; password = ""; vm.toast("私密空间已锁定")
                         }) { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("锁定") }
@@ -761,7 +817,54 @@ private fun VaultEntryRow(vm: MainViewModel, entry: VaultEntryEntity, onOpenPlay
     val scope = rememberCoroutineScope()
     var deleteConfirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    val category = remember(entry.id, entry.origName, entry.mimeType) {
+        MediaTypeResolver.resolve(File(entry.origName), entry.mimeType)
+    }
+    val isVideo = category == MediaCategory.VIDEO
+    val isImage = category == MediaCategory.IMAGE
+    var thumbnail by remember(entry.id, refreshKey) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var thumbnailLoading by remember(entry.id, refreshKey) { mutableStateOf(false) }
+    LaunchedEffect(entry.id, refreshKey) {
+        if (isVideo || isImage) {
+            thumbnailLoading = true
+            thumbnail = vm.container.vaultStore.loadThumbnail(entry)
+            thumbnailLoading = false
+        }
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = thumbnail
+            if (bmp != null && !bmp.isRecycled) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = if (isVideo) "视频封面" else "图片封面",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (isVideo) {
+                    Box(
+                        Modifier.size(24.dp).clip(RoundedCornerShape(999.dp)).background(Color.Black.copy(alpha = 0.48f)),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.PlayArrow, "播放", tint = Color.White, modifier = Modifier.size(16.dp)) }
+                }
+            } else {
+                Icon(
+                    when {
+                        isVideo -> Icons.Default.PlayArrow
+                        isImage -> Icons.Default.Image
+                        else -> Icons.Default.InsertDriveFile
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+                if (thumbnailLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            }
+        }
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(entry.origName, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${Formatters.bytes(entry.size)} · ${Formatters.etaClock(entry.addedAt)} · AES-256-GCM", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -787,7 +890,11 @@ private fun VaultEntryRow(vm: MainViewModel, entry: VaultEntryEntity, onOpenPlay
                 busy = true
                 val destDir = vm.container.storage.defaultDir()
                 when (val res = vm.container.vaultStore.moveOut(entry, destDir)) {
-                    is FlowResult.Success -> { vm.toast("已移出解密到：${res.data.absolutePath}"); onChanged() }
+                    is FlowResult.Success -> {
+                        try { vm.container.indexMovedOutFile(res.data, entry.mimeType) } catch (_: Throwable) { }
+                        vm.toast("已移出解密到：${res.data.absolutePath}")
+                        onChanged()
+                    }
                     is FlowResult.Failure -> vm.toast("移出失败：${res.detail ?: res.code.title}")
                     else -> { }
                 }

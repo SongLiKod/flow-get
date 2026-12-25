@@ -120,6 +120,7 @@ import com.flowget.app.feature.common.InputDialog
 import com.flowget.app.feature.common.MainViewModel
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.SettingSliderRow
+import com.flowget.app.feature.common.ThemeQuickToggle
 import com.flowget.app.ui.theme.IosPalette
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -180,7 +181,7 @@ fun SettingsScreen(
         containerColor = Color.Transparent
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            IosLargeTitle(title = "设置")
+            IosLargeTitle(title = "设置") { ThemeQuickToggle(vm) }
             IosSearchField(
                 value = query,
                 onValueChange = { query = it },
