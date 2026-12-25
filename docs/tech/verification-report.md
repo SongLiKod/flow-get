@@ -6,13 +6,25 @@
 | 检查项 | 命令 | 结果 |
 |---|---|---|
 | Kotlin 编译 | `./gradlew :app:compileDebugKotlin` | 通过 |
-| 单元测试（44 项） | `./gradlew :app:testDebugUnitTest` | 通过（44/44） |
+| 单元测试（46 项） | `./gradlew :app:testDebugUnitTest` | 通过（46/46） |
 | Debug APK | `./gradlew :app:assembleDebug` | 通过（app-debug.apk，含 arm64-v8a/armeabi-v7a/x86_64 libtorrent4j.so） |
 | Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（签名 APK 输出到 `dist/`，版本号取自 `version.properties`） |
 | 原生库/资产检查 | `unzip -l app-*.apk` | 3 个 ABI 的 libtorrent4j.so、assets/adapters 配置、assets/legal 均包含 |
 | Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode/versionName 取自 version.properties、minSdk 26、targetSdk 35；服务/接收器/FileProvider 已声明 |
 
 **说明：**本环境无 Android 模拟器/实体设备，未执行仪器/UI 自动化测试；已执行编译、JVM 单测、APK 构建与 Manifest/APK 结构检查。
+
+## 0.8 v1.12.11 抖音图文作品解析（2026-12-25）
+- 反馈问题：抖音图文作品下载后同样提示 `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED: Source error`。
+- 根因：图文作品页面 `images` 数组存图片，`video.play_addr` 的 `video_id` 实际是音乐 mp3 地址；解析器把该 `playwm` 地址当视频直链，下载结果不是有效视频容器。
+- 修复：`GenericPageAdapter` 排除音频类伪视频地址，新增平衡括号提取 `images` 数组并优先选择无水印 jpeg/webp 直链；`ShortVideoResult` 增加 `images`，解析页展示「图片列表」支持逐张下载；新增图文作品单测。
+- 验证：全套 46 项 JVM 单测通过；Release APK 构建成功；待真机下载图文作品验证。
+
+## 0.7 v1.12.10 抖音直链误判与构建修复（2026-12-25）
+- 反馈问题：抖音分享链接下载后无法播放，报 `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED: Source error`。
+- 根因：分享页内嵌 JSON 的页面地址包含 `/share/video/`，被 `GenericPageAdapter.looksVideo` 误判为视频候选，选中后下载得到 HTML 页面。
+- 修复：`looksVideo` 排除 `/share/`、`.html` 与 `.js` 地址；新增单测断言分享页地址不进入清晰度候选。同步修复 GitHub Actions 的 Android SDK 安装、`gradlew` 权限与签名别名校验。
+- 验证：全套 45 项 JVM 单测通过；Release APK 构建成功；待真机重新下载该抖音链接验证播放。
 
 ## 0.6 v1.12.9 播放器主题适配（2026-12-25）
 - 反馈问题：播放界面与播放设置界面没有跟随主题色走。

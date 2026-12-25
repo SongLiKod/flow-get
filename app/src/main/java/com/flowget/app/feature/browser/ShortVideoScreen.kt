@@ -131,11 +131,14 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
                             if (r.author.isNotBlank()) Text("作者：${r.author}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
                             if (r.watermarkFree) Text("已优先提供无水印/原画质候选", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            if (r.images.isNotEmpty()) Text("图文作品 · ${r.images.size} 张图片", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                             Text(r.sourcePageUrl.take(70), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text("可选清晰度 / 直链", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    if (r.qualities.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("可选清晰度 / 直链", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
                     r.qualities.forEach { q ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -149,6 +152,29 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
                                     if (res is FlowResult.Success) vm.toast("已加入下载队列")
                                 }
                             }) { Text("下载", fontSize = 12.sp) }
+                        }
+                    }
+                    if (r.images.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("图片列表", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        r.images.forEachIndexed { index, imageUrl ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("图片 ${index + 1}", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Button(onClick = {
+                                    val ext = Regex("\\.(jpe?g|png|webp|gif|avif)(?:\\?|$)", RegexOption.IGNORE_CASE)
+                                        .find(imageUrl)?.groupValues?.get(1)?.lowercase() ?: "jpg"
+                                    val base = r.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60)
+                                    vm.enqueue(DownloadRequest(
+                                        url = imageUrl,
+                                        name = "${base}_${index + 1}.$ext",
+                                        type = TaskType.HTTP,
+                                        referer = r.sourcePageUrl,
+                                        tags = "短视频"
+                                    )) { res ->
+                                        if (res is FlowResult.Success) vm.toast("已加入下载队列")
+                                    }
+                                }) { Text("下载", fontSize = 12.sp) }
+                            }
                         }
                     }
                     if (r.audioUrls.isNotEmpty()) {

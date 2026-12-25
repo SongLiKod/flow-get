@@ -52,4 +52,19 @@ class ShortVideoParserTest {
         assertEquals("https://aweme.snssdk.com/aweme/v1/play/?video_id=v0d00fg&ratio=720p&line=0", parsed.qualities[0].url)
         assertEquals("https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg&ratio=720p&line=0", parsed.qualities[1].url)
     }
+
+    @Test fun douyinImageNote_extractsImagesAndIgnoresAudioPlayAddr() = runBlocking {
+        val html = """
+            <html><head><title>图文作品 - 抖音</title></head>
+            <body><script>window._ROUTER_DATA={"aweme_type":2,"video":{"play_addr":{"url_list":["https:\u002F\u002Faweme.snssdk.com\u002Faweme\u002Fv1\u002Fplaywm\u002F?video_id=https://lf26-music-east.douyinstatic.com/obj/ies-music-hj/123.mp3&ratio=720p&line=0"]}},
+            "images":[{"uri":"abc","url_list":["https:\u002F\u002Fp5-sign.douyinpic.com\u002Fabc~q75.webp?x=1","https:\u002F\u002Fp5-sign.douyinpic.com\u002Fabc~q75.jpeg?x=1"],"download_url_list":["https:\u002F\u002Fp5-sign.douyinpic.com\u002Fabc-water.webp?x=1"]},{"uri":"def","url_list":["https:\u002F\u002Fp5-sign.douyinpic.com\u002Fdef~q75.webp?x=1"]}]}</script></body></html>
+        """.trimIndent()
+        val adapter = GenericPageAdapter("douyin", "抖音", "1.2", listOf("douyin.com", "iesdouyin.com"))
+        val parsed = adapter.parse("https://www.iesdouyin.com/share/note/7723017622917525224/", html)!!
+        assertTrue(parsed.qualities.isEmpty())
+        assertEquals(2, parsed.images.size)
+        assertEquals("https://p5-sign.douyinpic.com/abc~q75.jpeg?x=1", parsed.images[0])
+        assertEquals("https://p5-sign.douyinpic.com/def~q75.webp?x=1", parsed.images[1])
+        assertTrue(parsed.audioUrls.any { it.endsWith(".mp3") })
+    }
 }

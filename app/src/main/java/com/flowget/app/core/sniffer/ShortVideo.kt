@@ -25,6 +25,7 @@ data class ShortVideoResult(
     val sourcePageUrl: String,
     val qualities: List<MediaQuality>,
     val audioUrls: List<String> = emptyList(),
+    val images: List<String> = emptyList(),
     val watermarkFree: Boolean = false
 )
 
@@ -80,9 +81,10 @@ open class GenericPageAdapter(
         Regex("<video[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).findAll(unescaped).forEach {
             if (looksVideo(it.groupValues[1])) videos.add(it.groupValues[1])
         }
+        val images = extractImages(unescaped)
         val audio = LinkedHashSet<String>()
         Regex("https?://[^\"'\\s<>]+?\\.(?:mp3|m4a|aac)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { audio.add(it.value) }
-        if (videos.isEmpty()) return null
+        if (videos.isEmpty() && images.isEmpty()) return null
         val candidates = LinkedHashSet<String>()
         videos.forEach { link ->
             candidates.add(link)
@@ -113,8 +115,67 @@ open class GenericPageAdapter(
         return ShortVideoResult(
             platform = platform, title = title.ifBlank { "短视频" }, author = author,
             coverUrl = cover, sourcePageUrl = url, qualities = qualities, audioUrls = audio.toList(),
+            images = images,
             watermarkFree = ordered.any { !isWatermarkedUrl(it) }
         )
+    }
+
+    /** 抖音图文作品的 `images` 数组：每个元素优先取无水印 url_list 中的 jpeg/jpg，其余回退首个地址。 */
+    private fun extractImages(unescaped: String): List<String> {
+        val array = jsonArrayAfter(unescaped, "images") ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        Regex("(?<!download_)\"url_list\"\\s*:\\s*\\[([^\\]]+)\\]").findAll(array).forEach { m ->
+            val links = Regex("\"(https?://[^\"]+)\"").findAll(m.groupValues[1])
+                .map { it.groupValues[1].replace("\\u0026", "&") }
+                .filter { !looksVideo(it) }
+                .toList()
+            val best = links.firstOrNull { Regex("\\.(?:jpe?g)(?:\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                ?: links.firstOrNull()
+            if (!best.isNullOrBlank()) out.add(best)
+        }
+        return out.toList()
+    }
+
+    /** 直接扫描平衡括号取出 `"key":[...]` 的 JSON 数组原文，避免嵌套数组截断。 */
+    private fun jsonArrayAfter(input: String, key: String): String? {
+        val marker = "\"$key\""
+        var from = 0
+        while (true) {
+            val idx = input.indexOf(marker, from)
+            if (idx < 0) return null
+            var i = idx + marker.length
+            while (i < input.length && input[i].isWhitespace()) i++
+            if (i < input.length && input[i] == ':') {
+                i++
+                while (i < input.length && input[i].isWhitespace()) i++
+                if (i < input.length && input[i] == '[') {
+                    val start = i
+                    var depth = 0
+                    var inStr = false
+                    var escaped = false
+                    while (i < input.length) {
+                        val c = input[i]
+                        if (inStr) {
+                            if (escaped) escaped = false
+                            else if (c == '\\') escaped = true
+                            else if (c == '"') inStr = false
+                        } else {
+                            when (c) {
+                                '"' -> inStr = true
+                                '[' -> depth++
+                                ']' -> {
+                                    depth--
+                                    if (depth == 0) return input.substring(start, i + 1)
+                                }
+                            }
+                        }
+                        i++
+                    }
+                    return null
+                }
+            }
+            from = idx + marker.length
+        }
     }
 
     private fun isWatermarkedUrl(link: String): Boolean =
@@ -142,6 +203,9 @@ open class GenericPageAdapter(
         if (lower.contains(".js") || lower.contains(".html")) return false
         // 分享页地址本身含 /share/video/ 等路径，不能被误判为视频直链
         if (lower.contains("/share/")) return false
+        // 图文作品的 play_addr 可能是音频直链（video_id=...mp3），不可当视频下载
+        if (lower.contains(".mp3") || lower.contains(".m4a") || lower.contains(".aac") ||
+            lower.contains("video_id=http") || lower.contains("video_id=%68")) return false
         return lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains("/video/") ||
             lower.contains("video_id") || lower.contains("playwm") || lower.contains("/v1/play")
     }

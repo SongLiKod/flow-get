@@ -52,15 +52,25 @@ jobs:
         run: |
           KEYSTORE="app/flowget-release.jks"
           rm -f "$KEYSTORE"
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::warning::Signing secrets incomplete, release APK will use debug signing fallback."
+          FALLBACK_OR_FAIL=0
+          if [ "${{ startsWith(github.ref, 'refs/tags/v') }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" -a -n "${{ inputs.version }}" ]; then
+            FALLBACK_OR_FAIL=1
+          fi
+          fallback() {
+            if [ "$FALLBACK_OR_FAIL" = "1" ]; then
+              echo "::error::$1"
+              exit 1
+            fi
+            echo "::warning::$1，Release APK 将回退 debug 签名。"
             exit 0
+          }
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            fallback "签名 Secrets 不完整"
           fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           if ! keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "::warning::Key alias '$ANDROID_KEY_ALIAS' not found or store password invalid, release APK will use debug signing fallback."
             rm -f "$KEYSTORE"
-            exit 0
+            fallback "Key alias $ANDROID_KEY_ALIAS 不存在或 keystore 密码错误"
           fi
 
       - name: Unit tests
@@ -72,6 +82,9 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew :app:assembleDebug :app:assembleRelease
+
+      - name: Print APK signer
+        run: apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk | head -5
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
