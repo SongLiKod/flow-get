@@ -183,8 +183,8 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         val userEnabled = sources.count { it.enabled }
         InfoBanner(
-            if (userEnabled == 0) "已默认启用内置全网网页搜索（${searchEngineLabel(settings.searchEngine)} + 百度备用）：无需添加搜索源即可按规则搜索全网网页；输入 HEYZO-0193 这类编号会按精确编号匹配并深度抓取结果页中的磁力、网盘、直链与流媒体链接。可在「源管理」添加自定义源扩展结果。"
-            else "已启用内置全网网页搜索（${searchEngineLabel(settings.searchEngine)}）+ $userEnabled 个自定义搜索源；结果按直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组展示。"
+            if (userEnabled == 0) "内置三通道已启用：网页搜索（${searchEngineLabel(settings.searchEngine)} / 360 备用）、网盘分享检索、公开 BT 磁力索引；结果按直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组。可在「源管理」添加自定义源扩展结果。"
+            else "内置网页搜索 + 网盘检索 + 公开 BT 索引，已叠加 $userEnabled 个自定义搜索源；结果按直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组展示。"
         )
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -219,7 +219,7 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
             listOf("RELEVANCE" to "相关度", "SIZE" to "大小", "SEEDS" to "做种数").forEach { (k, label) -> SelectChip("排序:$label", sortBy == k) { sortBy = k } }
         }
         if (searching) {
-            LinearProgressRow("正在全网搜索（内置网页搜索含结果页深度抓取 + ${sources.count { it.enabled }} 个自定义源）…")
+            LinearProgressRow("正在聚合网页、网盘分享与公开 BT 索引（并行检索，部分来源超时不影响其他结果）…")
         }
         error?.let { InfoBanner(it, warning = true); Spacer(Modifier.height(8.dp)) }
         if (history.isNotEmpty() && response == null && !searching) {
@@ -300,7 +300,8 @@ private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser:
             }
             ResultType.CLOUD -> {
                 if (item.entry.startsWith("http", true) && NetdiskRecognizer.recognize(item.entry) is FlowResult.Success) {
-                    vm.openNetdisk(item.entry); onOpenNetdisk(item.entry)
+                    val shareText = if (!item.extractCode.isNullOrBlank()) "${item.entry} 提取码：${item.extractCode}" else item.entry
+                    vm.openNetdisk(shareText); onOpenNetdisk(shareText)
                 } else onOpenBrowser(item.detailPage ?: item.entry)
             }
             ResultType.WEB -> onOpenBrowser(item.detailPage ?: item.entry)
@@ -364,20 +365,19 @@ private fun SourceManagerTab(vm: MainViewModel) {
     var exportText by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        InfoBanner("内置全网网页搜索默认启用，无需配置即可搜索；自定义索引源可自行添加、启用/禁用与删除。支持 JSON API（{keyword}/{page} 模板与字段映射）、HTML 页面磁力/链接提取与 Torznab/RSS 聚合接口。")
+        InfoBanner("内置网页搜索、网盘分享检索与公开 BT 磁力索引默认启用，无需配置；自定义索引源可自行添加、启用/禁用与删除。支持 JSON API（{keyword}/{page} 模板与字段映射）、HTML 页面磁力/链接提取与 Torznab/RSS 接口。")
         Spacer(Modifier.height(8.dp))
-        SectionCard(title = "内置全网网页搜索（始终启用，无需配置）") {
+        SectionCard(title = "内置多通道检索（始终启用，无需配置）") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagBadge("WEB", FlowTokens.Blue)
+                TagBadge("网页", FlowTokens.Blue)
+                TagBadge("网盘检索", FlowTokens.Cyan)
+                TagBadge("BT · 磁力", FlowTokens.Violet)
                 TagBadge(searchEngineLabel(settings.searchEngine), FlowTokens.Green)
-                TagBadge("规则提取", FlowTokens.Violet)
             }
             Spacer(Modifier.height(8.dp))
-            Text("搜索引擎由「设置 → 浏览器 → 默认搜索引擎」决定，可在设置中切换（必应 / 百度 / Google / DuckDuckGo）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(4.dp))
-            Text("搜索规则：\n• 精确编号（如 HEYZO-0193 / ABC-123）自动使用引号精确检索（主引擎 + 百度备用），过滤掉不包含编号的无关网页，只保留编号匹配结果\n• 普通关键词自动执行通用、磁力/流媒体/网盘、filetype 三组规则查询\n• 自动抓取命中结果页 HTML，提取磁力链接 → BT/磁力、网盘分享（含提取码）→ 网盘、m3u8/mpd/mp4 等 → 网页媒体、zip/apk/pdf 等 → 直链\n• 资源页与普通网页可在内置浏览器中打开并继续嗅探/解析下载", fontSize = 12.sp, lineHeight = 18.sp)
+            Text("• 网页通道：主搜索引擎 + 360 备用多查询并行，自动抓取命中结果页提取直链、m3u8/mpd/mp4 与磁力链接\n• 网盘通道：定向检索百度 / 夸克 / 阿里 / 115 / 天翼 / 蓝奏分享，从标题、摘要与结果页正文提取分享链接与提取码\n• BT 通道：查询公开 BT JSON 索引与公开磁力索引页，并扫描网页中的 magnet 链接与 InfoHash\n• 结果统一归一化到直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组，可继续在对应页面解析或下载", fontSize = 12.sp, lineHeight = 18.sp)
             Spacer(Modifier.height(6.dp))
-            Text("内置搜索仅访问公开搜索引擎结果页，不预装任何资源站点；自定义源完全由你自行管理。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("内置通道仅访问公开搜索页、公开分享链接与公开索引接口，不预装任何资源站点；自定义源完全由你自行管理。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -389,8 +389,8 @@ private fun SourceManagerTab(vm: MainViewModel) {
         }
         Spacer(Modifier.height(10.dp))
         if (sources.isEmpty()) {
-            SectionCard(title = "暂无搜索源") {
-                Text("默认源留空。你可以添加自己信任的公开索引源，例如：\n• JSON API：{\"mode\":\"json\",\"urlTemplate\":\"https://example.org/api/search?q={keyword}&page={page}\",\"itemsPath\":\"data.list\",\"fields\":{\"title\":\"name\",\"link\":\"url\",\"magnet\":\"magnet\",\"size\":\"size\",\"seeds\":\"seeds\"}}\n• HTML 页面：{\"mode\":\"html\",\"urlTemplate\":\"https://example.org/search?q={keyword}&p={page}\"}\n• Torznab：{\"mode\":\"torznab\",\"urlTemplate\":\"https://example.org/api?t=search&q={keyword}&apikey=YOUR_KEY\"}", fontSize = 11.sp, lineHeight = 17.sp)
+            SectionCard(title = "暂无自定义搜索源") {
+                Text("内置三通道始终可用，自定义源可留空。你也可以添加自己信任的公开索引源，例如：\n• JSON API：{\"mode\":\"json\",\"urlTemplate\":\"https://example.org/api/search?q={keyword}&page={page}\",\"itemsPath\":\"data.list\",\"fields\":{\"title\":\"name\",\"link\":\"url\",\"magnet\":\"magnet\",\"size\":\"size\",\"seeds\":\"seeds\"}}\n• HTML 页面：{\"mode\":\"html\",\"urlTemplate\":\"https://example.org/search?q={keyword}&p={page}\"}\n• Torznab：{\"mode\":\"torznab\",\"urlTemplate\":\"https://example.org/api?t=search&q={keyword}&apikey=YOUR_KEY\"}", fontSize = 11.sp, lineHeight = 17.sp)
             }
         } else {
             sources.forEach { s ->
@@ -729,5 +729,6 @@ private fun searchEngineLabel(engine: String): String = when (engine.lowercase()
     "baidu" -> "百度"
     "google" -> "Google"
     "duckduckgo" -> "DuckDuckGo"
+    "so" -> "360"
     else -> "必应"
 }

@@ -369,6 +369,7 @@ class BuiltinWebSearchSource(
         "baidu" -> "百度网页搜索"
         "google" -> "Google 网页搜索"
         "duckduckgo" -> "DuckDuckGo 网页搜索"
+        "so" -> "360 网页搜索"
         else -> "必应网页搜索"
     }
 
@@ -379,10 +380,12 @@ class BuiltinWebSearchSource(
             val code = keyword.trim()
             jobs.add(primary to "\"$code\"")
             if (primary != "baidu") jobs.add("baidu" to code)
+            jobs.add("so" to "\"$code\"")
             jobs.add(primary to "\"$code\" magnet 磁力 m3u8 mp4 网盘")
             if (primary != "baidu") jobs.add("baidu" to "$code 磁力 下载")
         } else {
             jobs.add(primary to keyword.trim())
+            jobs.add("so" to keyword.trim())
             jobs.add(primary to "$keyword 磁力 magnet m3u8 网盘")
             jobs.add(primary to "$keyword filetype:mp4 OR filetype:mp3 OR filetype:zip OR filetype:pdf")
             if (primary != "baidu") jobs.add("baidu" to keyword.trim())
@@ -411,7 +414,7 @@ class BuiltinWebSearchSource(
         val scanCandidates = pages
             .filter { !isDirectFile(it.href) && !isSearchEngineHost(it.href) && !isNonHtmlPage(it.href) }
             .sortedByDescending { pagePriority(it) }
-            .take(if (exactCodeNorm != null) 6 else 3)
+            .take(if (exactCodeNorm != null) 6 else 4)
         val scannedItems = coroutineScope {
             scanCandidates.map { p ->
                 async(Dispatchers.IO) {
@@ -498,13 +501,15 @@ class BuiltinWebSearchSource(
             "baidu" -> "https://www.baidu.com/s?wd=$encoded&pn=$start&rn=20"
             "google" -> "https://www.google.com/search?q=$encoded&num=20&start=$start"
             "duckduckgo" -> "https://html.duckduckgo.com/html/?q=$encoded&s=$start"
+            "so" -> SoSearchParser.searchUrl(query, page)
             else -> "https://www.bing.com/search?q=$encoded&first=${start + 1}&count=20"
         }
-        val html = fetchHtml(url)
+        val html = if (e == "so") SoSearchLimiter.limited { fetchHtml(url) } else fetchHtml(url)
         val results = when (e) {
             "baidu" -> parseBaidu(html, url)
             "google" -> parseGoogle(html, url)
             "duckduckgo" -> parseDuckDuckGo(html, url)
+            "so" -> SoSearchParser.parse(html, url).map { PageResult(it.title, it.href, it.snippet) }
             else -> parseBing(html, url).ifEmpty { fetchBingRss(query, page) }
         }
         results
@@ -633,7 +638,7 @@ class BuiltinWebSearchSource(
     private fun isUsableResult(href: String, title: String): Boolean {
         if (!href.startsWith("http://", true) && !href.startsWith("https://", true)) return false
         val lower = href.lowercase()
-        val blocked = listOf("bing.com/search", "bing.com/images", "bing.com/videos", "bing.com/news", "microsoft.com", "go.microsoft.com", "baidu.com/s?", "baidu.com/?", "image.baidu.com", "tn=baiduimage", "google.com/search", "duckduckgo.com/y.js", "duckduckgo.com/settings", "javascript:")
+        val blocked = listOf("bing.com/search", "bing.com/images", "bing.com/videos", "bing.com/news", "microsoft.com", "go.microsoft.com", "baidu.com/s?", "baidu.com/?", "image.baidu.com", "tn=baiduimage", "google.com/search", "duckduckgo.com/y.js", "duckduckgo.com/settings", "so.com/link", "so.com/s?", "javascript:")
         if (blocked.any { lower.contains(it) }) return false
         if (title.length < 2) return false
         return true
@@ -683,12 +688,9 @@ class BuiltinWebSearchSource(
             add(ResultType.BT, title.ifBlank { "磁力资源" }, magnet, infoHash = infoHash, itemFileType = "VIDEO", detail = href)
         }
 
-        // 2) 网盘分享链接
-        val netdiskLink = NetdiskRecognizer.recognize(combined)
-        if (netdiskLink is FlowResult.Success<*>) {
-            val link = (netdiskLink as FlowResult.Success).data
-            val code = link.extractCode ?: Regex("""(?:提取码|访问码|密码|pwd|code)\s*[:：=]?\s*([A-Za-z0-9]{4})""", RegexOption.IGNORE_CASE).find(combined)?.groupValues?.get(1)
-            add(ResultType.CLOUD, title, link.url, cloudProvider = link.provider.displayName, extractCode = code, requiresCode = link.requiresExtractCode && code == null, detail = href)
+        // 2) 网盘分享链接（可能在同一摘要中出现多条，全部提取并带出提取码）
+        CloudResourceExtractor.extract(combined, title, source, href, keyword, snippet, maxItems = 4).forEach { item ->
+            out.add(item.copy(relevance = relevance))
         }
 
         // 3) 摘要/标题/链接中出现的直链、媒体链接
@@ -915,15 +917,21 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
     suspend fun search(keyword: String, page: Int = 1, filter: SearchFilter = SearchFilter()): SearchResponse {
         val started = System.currentTimeMillis()
         val engine = try { settingsRepo?.snapshot()?.searchEngine ?: "bing" } catch (_: Throwable) { "bing" }
-        val builtin = BuiltinWebSearchSource(engine, keyword)
+        val builtinWeb = BuiltinWebSearchSource(engine, keyword)
+        val builtinNetdisk = BuiltinNetdiskSearchSource(keyword)
+        val builtinBt = BuiltinBtIndexSource(keyword)
         val userSources = db.searchDao().getEnabledSources().map { buildSource(it) }
-        val sources = listOf(builtin) + userSources
+        val sources = listOf(builtinWeb, builtinNetdisk, builtinBt) + userSources
         val errors = mutableMapOf<String, String>()
         val all = mutableListOf<SearchItem>()
         coroutineScope {
             val jobs = sources.map { source ->
                 async(Dispatchers.IO) {
-                    val limitMs = if (source is BuiltinWebSearchSource) 16000L else 8000L
+                    val limitMs = when (source) {
+                        is BuiltinWebSearchSource -> 16000L
+                        is BuiltinNetdiskSearchSource, is BuiltinBtIndexSource -> 14000L
+                        else -> 8000L
+                    }
                     val res = withTimeoutOrNull(limitMs) {
                         try { source.search(keyword, page) } catch (e: Exception) { errors[source.name] = e.message ?: "请求失败"; emptyList() }
                     }

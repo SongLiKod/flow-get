@@ -6,13 +6,19 @@
 | 检查项 | 命令 | 结果 |
 |---|---|---|
 | Kotlin 编译 | `./gradlew :app:compileDebugKotlin` | 通过 |
-| 单元测试（21 项） | `./gradlew :app:testDebugUnitTest` | 通过（21/21） |
+| 单元测试（25 项） | `./gradlew :app:testDebugUnitTest` | 通过（25/25） |
 | Debug APK | `./gradlew :app:assembleDebug` | 通过（app-debug.apk，含 arm64-v8a/armeabi-v7a/x86_64 libtorrent4j.so） |
 | Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（签名 APK 输出到 `dist/`，版本号取自 `version.properties`） |
 | 原生库/资产检查 | `unzip -l app-*.apk` | 3 个 ABI 的 libtorrent4j.so、assets/adapters 配置、assets/legal 均包含 |
 | Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode/versionName 取自 version.properties、minSdk 26、targetSdk 35；服务/接收器/FileProvider 已声明 |
 
 **说明：**本环境无 Android 模拟器/实体设备，未执行仪器/UI 自动化测试；已执行编译、JVM 单测、APK 构建与 Manifest/APK 结构检查。
+
+## 0.9 v1.2.0 搜索聚合通道修复（2026-12-25）
+- 复核问题：搜索页默认仅执行搜索引擎网页结果，网盘与 BT 分组经常为空；摘要中网盘链接提取不完整、提取码进入解析页丢失；公共 BT 索引对中文关键词返回默认榜单。
+- 修复方案：`SearchAggregator` 并行调度内置网页搜索、内置网盘检索、公开 BT 索引三个通道；新增 `SearchChannels.kt` 提供 360 搜索结果解析（data-mdurl + 完整摘要）、网盘链接/提取码提取器、公开 BT JSON/HTML/磁力页解析与英文别名解析；`SearchCore` 网页通道加入 360 备用解析与多查询；网盘结果进入解析页时携带提取码；聚合结果统一去重排序分组。
+- 验证：新增 `SearchChannelsTest` 4 项单测（360 解析、多网盘提取、缺失提取码标记、英文别名、三通道标识）；本环境实测网盘检索对“流浪地球”可返回多条百度/阿里云盘分享链接与提取码；BT 公共索引网络在测试环境受限，已通过 JSON 样例与 curl 验证数据结构，真实网络请在真机复测。
+- 合规说明：内置通道仅查询公开搜索页、公开分享链接与公开索引接口，不预装任何资源站点；自定义搜索源仍由用户自行添加与启停。
 
 ## 1.0 v1.1.0 全界面视觉优化（2026-12-25）
 - 视觉主题从仿 iOS 风格升级为项目自研「汇流 · 流光」：深海蓝/流光青渐变、柔光渐变背景、玻璃质感卡片与悬浮 Dock，强化“百川汇流”品牌识别。
@@ -56,7 +62,7 @@
 ## 2. 需求覆盖统计
 - FR 需求条目：81 条均有对应代码路径；设备/网络/站点依赖项以第 1.1 节“仍需真机验证”为准，不宣称已在本环境全部实测通过
 - DEV 开发功能条目：144 项均有对应实现文件与入口；工程采用单模块 + AppContainer 手工装配，等价覆盖文档模块职责
-- 单测：21 项通过（解析器/状态机/分片/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间）
+- 单测：25 项通过（解析器/状态机/分片/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识）
 - 合规：DRM 不破解、网盘访问边界、无广告/追踪 SDK、首启版权与隐私同意；搜索默认启用内置公开网页检索，不预装资源站点
 - 安全修正：下载/探测强制 identity 编码；签名口令不再硬编码在构建脚本；存储与日志脱敏规则保持不变
 ## 3. FR 需求逐条实现映射
