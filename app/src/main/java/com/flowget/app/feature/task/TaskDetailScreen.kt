@@ -6,6 +6,7 @@ import android.content.ClipData
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +77,8 @@ import com.flowget.app.core.file.FileOpener
 import com.flowget.app.core.task.UsageStats
 import com.flowget.app.core.task.UsageTotals
 import com.flowget.app.feature.common.ConfirmDialog
+import com.flowget.app.feature.common.FlowActionChip
+import com.flowget.app.feature.common.FlowGlassIconButton
 import com.flowget.app.feature.common.FlowTopBar
 import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.InputDialog
@@ -83,6 +86,7 @@ import com.flowget.app.feature.common.MainViewModel
 import com.flowget.app.feature.common.ProgressLine
 import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.TagBadge
+import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -123,14 +127,20 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
 
     val t = task
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             FlowTopBar(
                 title = t?.name ?: "任务详情",
                 subtitle = t?.let { "${it.type} · ${it.id.take(10)}" },
                 onBack = onBack
             ) {
-                    IconButton(onClick = { expandedMenu = true }) { Icon(Icons.Default.Share, "更多") }
+                    FlowGlassIconButton(
+                        icon = Icons.Default.Share,
+                        contentDescription = "更多",
+                        onClick = { expandedMenu = true },
+                        size = 36.dp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     DropdownMenu(expanded = expandedMenu, onDismissRequest = { expandedMenu = false }) {
                         DropdownMenuItem(text = { Text("重命名") }, onClick = { expandedMenu = false; showRename = true })
                         DropdownMenuItem(text = { Text("移动目录") }, onClick = { expandedMenu = false; showMove = true })
@@ -179,28 +189,25 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TagBadge(t.type)
                             TagBadge(statusLabel(t.status), statusColor(t.status))
-                            if (t.priority > 0) TagBadge("置顶", Color(0xFFD32F2F))
+                            if (t.priority > 0) TagBadge("置顶", FlowTokens.Red)
                             t.tags?.takeIf { it.isNotBlank() }?.let { TagBadge(it.take(16)) }
                         }
                     }
                     if (t.status == "DOWNLOADING" || t.status == "CONNECTING") {
-                        Button(onClick = {
-                            if ((t.type == "M3U8" || t.type == "DASH") && t.tags?.contains("直播录制") == true) {
-                                scope.launch { vm.container.mediaDownloader.requestStop(taskId); vm.toast("正在停止录制并保存…") }
-                            } else scope.launch { vm.engine.pause(taskId) }
-                        }) {
-                            if (t.type == "M3U8" && t.tags?.contains("直播录制") == true) { Text("停止录制并保存") } else {
-                                Icon(Icons.Default.Pause, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("暂停")
+                        FlowActionChip(
+                            text = if (t.type == "M3U8" && t.tags?.contains("直播录制") == true) "停止并保存" else "暂停",
+                            icon = if (t.type == "M3U8" && t.tags?.contains("直播录制") == true) Icons.Default.Check else Icons.Default.Pause,
+                            primary = true,
+                            onClick = {
+                                if ((t.type == "M3U8" || t.type == "DASH") && t.tags?.contains("直播录制") == true) {
+                                    scope.launch { vm.container.mediaDownloader.requestStop(taskId); vm.toast("正在停止录制并保存…") }
+                                } else scope.launch { vm.engine.pause(taskId) }
                             }
-                        }
+                        )
                     } else if (t.status == "PAUSED" || t.status == "QUEUED") {
-                        Button(onClick = { scope.launch { vm.engine.resume(taskId) } }) {
-                            Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("继续")
-                        }
+                        FlowActionChip(text = "继续", icon = Icons.Default.PlayArrow, primary = true, onClick = { scope.launch { vm.engine.resume(taskId) } })
                     } else if (t.status == "FAILED") {
-                        Button(onClick = { scope.launch { vm.engine.retry(taskId) } }) {
-                            Icon(Icons.Default.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("重试")
-                        }
+                        FlowActionChip(text = "重试", icon = Icons.Default.Refresh, primary = true, onClick = { scope.launch { vm.engine.retry(taskId) } })
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -216,23 +223,24 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                     Text(Formatters.speed(t.speed), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (t.mimeType?.startsWith("video/") == true || t.mimeType?.startsWith("audio/") == true || t.type == "BT" || t.type == "M3U8" || t.type == "DASH") {
-                        Button(onClick = { onPlay(taskId) }) {
-                            Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("播放 / 边下边播")
-                        }
+                        FlowActionChip(text = "播放 / 边下边播", icon = Icons.Default.PlayArrow, primary = true, onClick = { onPlay(taskId) })
                     }
-                    OutlinedButton(onClick = {
+                    FlowActionChip(text = "打开文件", icon = Icons.Default.Download, onClick = {
                         val path = t.savePath
                         if (path != null && File(path).exists()) {
                             if (File(path).isDirectory) FileOpener.open(context, File(path)) else FileOpener.open(context, File(path), t.mimeType)
                         } else vm.toast("文件尚未下载完成")
-                    }) { Text("打开文件") }
-                    OutlinedButton(onClick = {
+                    })
+                    FlowActionChip(text = "分享", icon = Icons.Default.Share, onClick = {
                         val path = t.savePath
                         if (path != null && File(path).exists()) FileOpener.share(context, File(path)) else vm.toast("文件尚未就绪")
-                    }) { Text("分享") }
-                    OutlinedButton(onClick = { scope.launch { vm.engine.reDownload(taskId) } }) { Text("重新下载") }
+                    })
+                    FlowActionChip(text = "重新下载", icon = Icons.Default.Refresh, onClick = { scope.launch { vm.engine.reDownload(taskId) } })
                 }
             }
             if (t.status == "FAILED" || t.status == "DELETED") {
@@ -288,8 +296,8 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             row.forEach { c ->
                                 val color = when {
-                                    c.state == "DONE" || (c.end >= 0 && c.done >= c.end - c.start) -> Color(0xFF2E7D32)
-                                    c.done > 0 || c.state == "RUNNING" -> Color(0xFFF9A825)
+                                    c.state == "DONE" || (c.end >= 0 && c.done >= c.end - c.start) -> FlowTokens.Green
+                                    c.done > 0 || c.state == "RUNNING" -> FlowTokens.Amber
                                     c.state == "RETRY" -> MaterialTheme.colorScheme.error
                                     else -> MaterialTheme.colorScheme.surfaceVariant
                                 }
@@ -502,9 +510,9 @@ private fun statusLabel(status: String): String = when (status) {
 
 @Composable
 private fun statusColor(status: String): Color = when (status) {
-    "COMPLETED" -> Color(0xFF2E7D32)
+    "COMPLETED" -> FlowTokens.Green
     "FAILED" -> MaterialTheme.colorScheme.error
-    "PAUSED" -> Color(0xFFEF6C00)
+    "PAUSED" -> FlowTokens.Amber
     "DELETED" -> MaterialTheme.colorScheme.onSurfaceVariant
     else -> MaterialTheme.colorScheme.primary
 }

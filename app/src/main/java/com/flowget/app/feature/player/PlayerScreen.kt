@@ -11,6 +11,8 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
@@ -57,6 +60,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,8 +94,11 @@ import com.flowget.app.core.player.AudioPlaybackService
 import com.flowget.app.core.player.DlnaDevice
 import com.flowget.app.core.player.OnlineSubtitle
 import com.flowget.app.core.player.SubtitleSearch
+import com.flowget.app.feature.common.FlowGradientButton
+import com.flowget.app.feature.common.FlowLogoBadge
 import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -315,7 +323,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     val maxSeekMs = playableMs
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black)
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0A1424), Color.Black)))
             .pointerInput(player) {
                 detectTapGestures(
                     onTap = { showControls = !showControls },
@@ -411,38 +419,82 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             }
         )
         if (!prepared && errorText == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FlowLogoBadge(size = 52.dp, shapeRadius = 17.dp)
+                    Spacer(Modifier.height(14.dp))
+                    CircularProgressIndicator(color = FlowTokens.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("正在准备播放…", color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
+                }
+            }
         }
         errorText?.let { err ->
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                    Text("播放失败", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text(err, color = Color(0xFFFFCCCC), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .padding(26.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(Color(0xE60E1929))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
+                        .padding(24.dp)
+                ) {
+                    FlowLogoBadge(size = 44.dp, shapeRadius = 14.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text("播放失败", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                    Text(err, color = Color(0xFFFFB4B4), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
                     if (currentTask?.status != TaskState.COMPLETED.name) {
-                        Text("提示：边下边播需要文件头部（moov）与已下载区间就绪；可等待缓冲或先下载完成。", color = Color(0xFFBBBBBB), fontSize = 11.sp)
+                        Text("边下边播需等待文件头部与已下载区间就绪，可稍后重试或等待下载完成。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { errorText = null; prepared = false; player?.let { buildSource(it, currentTask, positionMs) } }) { Text("重试") }
+                    Spacer(Modifier.height(16.dp))
+                    FlowGradientButton(
+                        text = "重新尝试",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { errorText = null; prepared = false; player?.let { buildSource(it, currentTask, positionMs) } }
+                    )
                 }
             }
         }
         if (gestureText != null && !pip) {
             Box(Modifier.align(Alignment.Center), contentAlignment = Alignment.Center) {
-                Text(gestureText!!, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).padding(horizontal = 18.dp, vertical = 10.dp))
+                Text(
+                    gestureText!!,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xB30E1929))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                )
             }
         }
         if (!pip) {
             if (showControls || previewSeekMs != null || !isPlaying) {
                 // 顶部栏
                 Row(
-                    Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.45f)).padding(8.dp),
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0x99101A2B))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回", tint = Color.White) }
                     Column(Modifier.weight(1f)) {
-                        Text(displayTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(displayTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (currentTask != null) {
-                            Text("${if (currentTask.status == TaskState.COMPLETED.name) "本地播放" else "边下边播"} · ${Formatters.speed(currentTask.speed)}", color = Color(0xFFE0E0E0), fontSize = 11.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(FlowTokens.Cyan))
+                                Spacer(Modifier.width(5.dp))
+                                Text("${if (currentTask.status == TaskState.COMPLETED.name) "本地播放" else "边下边播"} · ${Formatters.speed(currentTask.speed)}", color = Color(0xFFCBD9EC), fontSize = 11.sp)
+                            }
                         }
                     }
                     IconButton(onClick = { showTracks = true }) { Icon(Icons.Default.Settings, "音轨字幕", tint = Color.White) }
@@ -450,26 +502,46 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                 }
                 // 下载联动状态条
                 if (currentTask != null && currentTask.status != TaskState.COMPLETED.name) {
-                    Column(Modifier.align(Alignment.TopCenter).padding(top = 68.dp).fillMaxWidth().padding(horizontal = 14.dp)) {
+                    Column(Modifier.align(Alignment.TopCenter).padding(top = 76.dp).fillMaxWidth().padding(horizontal = 14.dp)) {
                         val t = currentTask
-                        Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.4f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                buildString {
-                                    if (t.size > 0) append("下载 ${Formatters.percent(t.doneBytes, t.size)}% · ")
-                                    append("速率 ${Formatters.speed(t.speed)}")
-                                }, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                scope.launch {
-                                    if (t.status == "DOWNLOADING" || t.status == "CONNECTING") vm.engine.pause(t.id) else vm.engine.resume(t.id)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0x99101A2B))
+                                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    buildString {
+                                        if (t.size > 0) append("已下载 ${Formatters.percent(t.doneBytes, t.size)}% · ")
+                                        append("速率 ${Formatters.speed(t.speed)}")
+                                    }, color = Color.White, fontSize = 11.5.sp, modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        if (t.status == "DOWNLOADING" || t.status == "CONNECTING") vm.engine.pause(t.id) else vm.engine.resume(t.id)
+                                    }
+                                }) { Text(if (t.status == "DOWNLOADING" || t.status == "CONNECTING") "暂停下载" else "继续下载", color = FlowTokens.CyanSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+                            if (t.size > 0) {
+                                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.16f))) {
+                                    Box(Modifier.fillMaxWidth(Formatters.percent(t.doneBytes, t.size) / 100f).fillMaxSize().background(FlowTokens.primaryGradient))
                                 }
-                            }) { Text(if (t.status == "DOWNLOADING" || t.status == "CONNECTING") "暂停下载" else "继续下载", color = Color(0xFF90CAF9), fontSize = 11.sp) }
+                            }
                         }
                     }
                 }
                 // 播放控制
                 Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.5f)).padding(10.dp)
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                        .background(Color(0xE60B1322))
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
                 ) {
                     if (previewSeekMs != null) {
                         Text("${Formatters.duration(previewSeekMs!!)} / ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)} · 可播区间 ${Formatters.duration(maxSeekMs)}", color = Color.White, fontSize = 12.sp)
@@ -489,25 +561,59 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                             previewSeekMs = null
                         },
                         valueRange = 0f..sliderMax,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = FlowTokens.CyanSoft,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.20f),
+                            activeTickColor = Color.Transparent,
+                            inactiveTickColor = Color.Transparent
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(Formatters.duration(previewSeekMs ?: positionMs), color = Color.White, fontSize = 11.sp)
+                        Text(Formatters.duration(previewSeekMs ?: positionMs), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.width(8.dp))
-                        Text("/ ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)}", color = Color(0xFFCCCCCC), fontSize = 11.sp)
+                        Text("/ ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)}", color = Color(0xFF9DB0C9), fontSize = 11.5.sp)
                         Spacer(Modifier.weight(1f))
-                        Text("可播 ${Formatters.duration(maxSeekMs)}${if (isPartialProxy) " (已下载区间)" else ""}", color = Color(0xFF90CAF9), fontSize = 10.sp)
+                        Text(
+                            "可播 ${Formatters.duration(maxSeekMs)}${if (isPartialProxy) " · 已下载区间" else ""}",
+                            color = FlowTokens.CyanSoft,
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(FlowTokens.Cyan.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
+                    Spacer(Modifier.height(6.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceIn(0L, maxSeekMs)) } }) { Icon(Icons.Default.SkipPrevious, "后退10秒", tint = Color.White) }
-                        IconButton(onClick = {
-                            val pl = player ?: return@IconButton
-                            if (pl.isPlaying) pl.pause() else pl.play()
-                        }, modifier = Modifier.size(56.dp)) {
-                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "播放/暂停", tint = Color.White, modifier = Modifier.size(40.dp))
+                        Box(
+                            Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(FlowTokens.primaryGradient)
+                                .clickable {
+                                    val pl = player ?: return@clickable
+                                    if (pl.isPlaying) pl.pause() else pl.play()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "播放/暂停", tint = Color.White, modifier = Modifier.size(34.dp))
                         }
                         IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceIn(0L, maxSeekMs)) } }) { Icon(Icons.Default.SkipNext, "前进10秒", tint = Color.White) }
-                        IconButton(onClick = { showSpeed = true }) { Text("${player?.playbackParameters?.speed ?: 1f}x", color = Color.White, fontSize = 12.sp) }
+                        IconButton(onClick = { showSpeed = true }) {
+                            Text(
+                                "${player?.playbackParameters?.speed ?: 1f}x",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                         IconButton(onClick = { toggleOrientation(activity) }) { Icon(Icons.Default.ScreenRotation, "旋转", tint = Color.White) }
                         IconButton(onClick = {
                             try {
@@ -515,14 +621,24 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                                     activity?.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
                                 } else vm.toast("当前系统版本不支持画中画")
                             } catch (t: Throwable) { vm.toast("画中画启动失败：${t.message}") }
-                        }) { Icon(Icons.Default.ScreenRotation, "小窗", tint = Color.White) }
+                        }) { Icon(Icons.Default.PictureInPicture, "小窗", tint = Color.White) }
                     }
                 }
             }
             // 字幕文本（外挂或内嵌由 PlayerView 渲染；简易叠加提示）
             previewSeekMs?.let { target ->
                 Box(Modifier.align(Alignment.Center), contentAlignment = Alignment.Center) {
-                    Text("${Formatters.duration(target)} / ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(12.dp))
+                    Text(
+                        "${Formatters.duration(target)} / ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)}",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xB30E1929))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
                 }
             }
         }

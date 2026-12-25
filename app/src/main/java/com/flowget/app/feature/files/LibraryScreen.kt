@@ -54,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -72,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -108,6 +110,7 @@ import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.TagBadge
 import com.flowget.app.feature.player.findActivity
+import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,7 +126,7 @@ private val LIB_TABS = listOf("媒体库", "文件", "私密空间")
 fun LibraryScreen(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit) {
     var tab by remember { mutableStateOf(0) }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             IosLargeTitle(
                 title = "媒体与文件",
@@ -189,15 +192,16 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
     var menu by remember { mutableStateOf(false) }
     val file = remember(item.path) { File(item.path) }
     val kindLabel = when (item.kind) { "VIDEO" -> "视频"; "AUDIO" -> "音频"; "IMAGE" -> "图片"; "DOC" -> "文档"; else -> item.kind }
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth().clickable {
             if (item.kind == "VIDEO" || item.kind == "AUDIO") onOpenPlayerPath(item.path, item.title)
             else if (!FileOpener.open(context, file, item.mimeType.ifBlank { null })) vm.toast("无法打开文件")
         },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = 1.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (item.kind == "IMAGE" && file.exists()) {
@@ -211,19 +215,33 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
                     }
                 }
                 val b = bmp
-                if (b != null) Image(bitmap = b.asImageBitmap(), contentDescription = null, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)))
-                else Box(Modifier.size(64.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.InsertDriveFile, null) }
+                if (b != null) Image(bitmap = b.asImageBitmap(), contentDescription = null, modifier = Modifier.size(66.dp).clip(RoundedCornerShape(14.dp)))
+                else Box(Modifier.size(66.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.InsertDriveFile, null) }
             } else {
-                Box(Modifier.size(64.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                    Icon(if (item.kind == "VIDEO") Icons.Default.PlayArrow else Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
+                Box(
+                    Modifier
+                        .size(66.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f)
+                                )
+                            ),
+                            RoundedCornerShape(14.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(if (item.kind == "VIDEO") Icons.Default.PlayArrow else Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
                 }
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(item.title, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(3.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TagBadge(kindLabel)
-                    if (item.favorite) TagBadge("已收藏", Color(0xFFEF6C00))
+                    if (item.favorite) TagBadge("已收藏", FlowTokens.Amber)
                     Text(Formatters.bytes(item.size), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (item.duration > 0) Text(Formatters.duration(item.duration), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (item.resolution.isNotBlank()) Text(item.resolution, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -339,8 +357,23 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                     }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(if (f.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = if (f.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(
+                            Brush.verticalGradient(
+                                if (f.isDirectory) listOf(FlowTokens.Blue, FlowTokens.Blue.copy(alpha = 0.7f))
+                                else listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                        ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (f.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                            null,
+                            tint = if (f.isDirectory) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
                         Text(f.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
@@ -387,7 +420,7 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                         Spacer(Modifier.height(8.dp))
                         Text("大小 ${Formatters.bytes(g.size)} · ${g.files.size} 个副本", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         g.files.forEachIndexed { idx, f ->
-                            Text((if (idx == 0) "保留：" else "重复：") + f.absolutePath, fontSize = 10.sp, color = if (idx == 0) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text((if (idx == 0) "保留：" else "重复：") + f.absolutePath, fontSize = 10.sp, color = if (idx == 0) FlowTokens.Green else MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -503,7 +536,7 @@ private fun HashDialog(file: File, onDismiss: () -> Unit) {
                                 verifying = false
                             }
                         }, enabled = expected.isNotBlank() && !verifying) { Text(if (verifying) "比对中…" else "比对") }
-                        verified?.let { ok -> Text(if (ok) "✓ 校验一致" else "✗ 校验不一致", color = if (ok) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                        verified?.let { ok -> Text(if (ok) "✓ 校验一致" else "✗ 校验不一致", color = if (ok) FlowTokens.Green else MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
                     }
                 }
             }
@@ -548,7 +581,7 @@ private fun ExtractDialog(vm: MainViewModel, file: File, onDismiss: () -> Unit, 
                     } else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text("解压中… ${p?.currentName ?: ""}", fontSize = 11.sp)
                 }
-                message?.let { Spacer(Modifier.height(6.dp)); Text(it, fontSize = 12.sp, color = if (it.startsWith("成功")) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error) }
+                message?.let { Spacer(Modifier.height(6.dp)); Text(it, fontSize = 12.sp, color = if (it.startsWith("成功")) FlowTokens.Green else MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {

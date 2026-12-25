@@ -32,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ fun RssScreen(vm: MainViewModel, onBack: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             FlowTopBar(title = "RSS 自动下载", subtitle = "订阅源管理 · 规则匹配 · 自动入队与去重", onBack = onBack, actions = {
                 TextButton(onClick = { showAdd = true }) { Text("添加订阅") }

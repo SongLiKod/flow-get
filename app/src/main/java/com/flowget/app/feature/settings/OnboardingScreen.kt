@@ -1,6 +1,5 @@
 package com.flowget.app.feature.settings
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,18 +12,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,13 +35,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flowget.app.feature.common.FlowGradientButton
+import com.flowget.app.feature.common.FlowLogoBadge
 import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.feature.common.flowBackdrop
+import com.flowget.app.feature.common.flowGlass
+import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.launch
 
 @Composable
@@ -51,70 +58,119 @@ fun OnboardingScreen(vm: MainViewModel, onDone: () -> Unit) {
     var showAgreement by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showP2p by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-    Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(36.dp))
-            Image(
-                painter = painterResource(com.flowget.app.R.drawable.ic_flowget),
-                contentDescription = "汇流 Flowget",
-                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
-            )
-            Spacer(Modifier.height(12.dp))
-            Text("汇流 Flowget", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("找得到、下得快、断得续、看得成", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
-            Spacer(Modifier.height(24.dp))
-            InfoBanner("汇流是一款纯本地、无广告、无行为追踪的全能下载工具：统一管理直链、BT/磁力、HLS/DASH 流媒体、网盘分享与短视频/AIGC 产物，支持多线程断点续传与边下边播。")
-            Spacer(Modifier.height(14.dp))
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OnboardFeature("① 直链下载", "HTTP/HTTPS/FTP 多线程分段、断点续传、队列并发、限速与完整性校验")
-                OnboardFeature("② BT / 磁力", "DHT/PEX/LPD、种子文件选择与优先级、顺序下载预览、做种与上传控制")
-                OnboardFeature("③ 网页嗅探", "内置多标签浏览器，嗅探 MP4 / HLS / DASH / 音频，清晰度选择与分片合并")
-                OnboardFeature("④ 边下边播", "直链/BT/流媒体下载过程中直接播放，进度条仅允许在已下载区间拖动")
-                OnboardFeature("⑤ 本地管理", "媒体库、文件管理、私密空间 AES-256-GCM 加密、压缩包解压与文件校验")
-            }
+    Box(Modifier.fillMaxSize().flowBackdrop().safeDrawingPadding()) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(10.dp))
+            FlowLogoBadge(size = 76.dp, shapeRadius = 24.dp)
             Spacer(Modifier.height(16.dp))
-            InfoBanner("版权与使用须知：本应用仅提供下载协议与工具能力，不对用户下载内容的版权合法性负责。请仅下载你本人所有或已获得授权的公开内容，尊重站点与内容方版权；不破解 DRM、付费墙、登录鉴权与网盘提取码。", warning = true)
+            Text("汇流 Flowget", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "百川汇流，多来源资源汇入统一任务中心",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Checkbox(checked = agreed, onCheckedChange = { agreed = it })
-                Column(Modifier.weight(1f)) {
-                    Text("我已阅读并同意以下文件：", fontSize = 13.sp)
-                    Row {
-                        TextButton(onClick = { showAgreement = true }) { Text("《用户协议》", fontSize = 12.sp) }
-                        TextButton(onClick = { showPrivacy = true }) { Text("《隐私政策》", fontSize = 12.sp) }
-                        TextButton(onClick = { showP2p = true }) { Text("《P2P 说明》", fontSize = 12.sp) }
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("找得到", "下得快", "断得续", "看得成").forEach { tag ->
+                    val isAccent = tag == "下得快" || tag == "看得成"
+                    Text(
+                        tag,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isAccent) Color.White else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .background(
+                                if (isAccent) FlowTokens.primaryGradient
+                                else Brush.horizontalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f)
+                                    )
+                                ),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Button(
+            Spacer(Modifier.height(18.dp))
+            Column(
+                Modifier.fillMaxWidth().flowGlass(radius = 24.dp, alpha = 0.86f).padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                OnboardFeature(Icons.Default.Download, "直链 · BT · 磁力", "多线程分段、断点续传、顺序预览与做种控制", FlowTokens.Blue)
+                OnboardFeature(Icons.Default.Public, "浏览器 · 嗅探", "HLS / DASH 清晰度选择、分片合并与边播", FlowTokens.Cyan)
+                OnboardFeature(Icons.Default.Search, "搜索 · 搜源", "全网聚合检索、以图搜源与片段溯源", FlowTokens.Violet)
+                OnboardFeature(Icons.Default.Lock, "文件 · 私密空间", "解压校验、加密空间、媒体库与统一任务", FlowTokens.Amber)
+            }
+            Spacer(Modifier.height(14.dp))
+            InfoBanner("仅下载本人所有或已获授权的公开内容；不破解 DRM、付费墙、登录鉴权与网盘提取码。", warning = true)
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.fillMaxWidth().flowGlass(radius = 18.dp, alpha = 0.9f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                    Text("我已阅读并同意以下文件：", fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    TextButton(onClick = { showAgreement = true }) { Text("《用户协议》", fontSize = 12.sp) }
+                    TextButton(onClick = { showPrivacy = true }) { Text("《隐私政策》", fontSize = 12.sp) }
+                    TextButton(onClick = { showP2p = true }) { Text("《P2P 说明》", fontSize = 12.sp) }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            FlowGradientButton(
+                text = "同意并开始使用",
+                modifier = Modifier.fillMaxWidth(),
+                enabled = agreed,
+                height = 54.dp,
                 onClick = {
                     scope.launch {
                         vm.settingsRepo.update { it.copy(onboardingDone = true, privacyAccepted = true) }
                     }
                     onDone()
-                },
-                enabled = agreed,
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) { Text("同意并开始使用", fontSize = 16.sp) }
+                }
+            )
             Spacer(Modifier.height(12.dp))
-            Text("纯本地应用 · 无账号 · 无广告 · 无第三方追踪 SDK", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "纯本地应用 · 无账号 · 无广告 · 无第三方追踪 SDK",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
         }
     }
-    }
-    if (showAgreement) LegalDialog("用户协议", LegalTexts.userAgreement, { showAgreement = false })
-    if (showPrivacy) LegalDialog("隐私政策", LegalTexts.privacyPolicy, { showPrivacy = false })
-    if (showP2p) LegalDialog("P2P 上传行为说明", LegalTexts.p2pNotice, { showP2p = false })
+    if (showAgreement) LegalDialog("用户协议", LegalTexts.userAgreement) { showAgreement = false }
+    if (showPrivacy) LegalDialog("隐私政策", LegalTexts.privacyPolicy) { showPrivacy = false }
+    if (showP2p) LegalDialog("P2P 上传行为说明", LegalTexts.p2pNotice) { showP2p = false }
 }
 
 @Composable
-private fun OnboardFeature(title: String, desc: String) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            Text(desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
+private fun OnboardFeature(icon: ImageVector, title: String, desc: String, tint: Color) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .background(
+                    Brush.verticalGradient(listOf(tint, tint.copy(alpha = 0.68f))),
+                    RoundedCornerShape(11.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(desc, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
         }
     }
 }
@@ -123,9 +179,15 @@ private fun OnboardFeature(title: String, desc: String) {
 fun LegalDialog(title: String, text: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Column(Modifier.height(380.dp).verticalScroll(rememberScrollState())) { Text(text, fontSize = 12.sp, lineHeight = 18.sp) } },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("我知道了") } }
+        shape = RoundedCornerShape(26.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+        text = {
+            Column(Modifier.height(380.dp).verticalScroll(rememberScrollState())) {
+                Text(text, fontSize = 12.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("我知道了", fontWeight = FontWeight.SemiBold) } }
     )
 }
 

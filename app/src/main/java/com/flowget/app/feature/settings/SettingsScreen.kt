@@ -176,7 +176,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = Color.Transparent
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             IosLargeTitle(
@@ -535,7 +535,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    IosFootnote("汇流全局采用 Apple iOS 系统风格配色与布局，跟随系统浅色 / 深色模式自动切换。")
+                    IosFootnote("汇流 · 流光主题：深海蓝与流光青配色，自动跟随系统浅色 / 深色模式。")
                 }
 
                 if (query.isBlank() || query.containsAny("定时", "计划", "带宽", "时段", "统计", "流量", "用量", "备份")) {
@@ -658,7 +658,7 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        "汇流 Flowget · Apple iOS 风格界面\n让多来源资源汇入统一任务中心",
+                        "汇流 Flowget · 流光主题\n百川汇流，多来源资源汇入统一任务中心",
                         modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 12.dp),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

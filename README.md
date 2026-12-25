@@ -8,7 +8,7 @@
 - 版本：统一由根目录 `version.properties` 管理（`VERSION_NAME` / `VERSION_CODE`），构建与界面展示自动读取，不在其他位置硬编码
 - 语言：Kotlin + Jetpack Compose Material3，Room + DataStore，Media3 ExoPlayer，OkHttp，libtorrent4j（MIT/BSD）
 - 不含任何广告 SDK、行为追踪 SDK、社交登录 SDK
-- 界面：全局 iOS 风格分组卡片、悬浮胶囊底部 Tab 栏、浅色/深色自适应，适配异形屏安全区
+- 界面：自研「汇流 · 流光」主题——深海蓝 / 流光青渐变、柔光渐变背景、玻璃质感卡片与悬浮 Dock 导航，支持浅色/深色自适应与异形屏安全区
 
 ## 文档
 - 产品需求文档：`docs/汇流Flowget-产品需求文档.md`

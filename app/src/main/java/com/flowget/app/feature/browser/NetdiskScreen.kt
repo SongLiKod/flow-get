@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +60,7 @@ import com.flowget.app.feature.common.FlowTopBar
 import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.MainViewModel
 import com.flowget.app.feature.common.SectionCard
+import com.flowget.app.feature.common.flowBackdrop
 import kotlinx.coroutines.launch
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -79,6 +81,7 @@ fun NetdiskScreen(vm: MainViewModel, initialText: String? = null, onBack: () -> 
     var refreshKey by remember { mutableStateOf(0) }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = { FlowTopBar(title = "网盘资源解析", subtitle = "仅在本人有权访问前提下接管，不绕过官方限制", onBack = onBack) }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp)) {
@@ -210,7 +213,7 @@ fun NetdiskScreen(vm: MainViewModel, initialText: String? = null, onBack: () -> 
 @Composable
 private fun OfficialLoginDialog(vm: MainViewModel, provider: NetdiskProvider, onDismiss: () -> Unit, onSaved: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().flowBackdrop().safeDrawingPadding()) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

@@ -7,14 +7,18 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,6 +50,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -81,6 +88,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -110,7 +120,11 @@ import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.task.ClipboardHelper
 import com.flowget.app.feature.common.ConfirmDialog
 import com.flowget.app.feature.common.EmptyState
+import com.flowget.app.feature.common.FlowActionChip
+import com.flowget.app.feature.common.FlowGlassIconButton
+import com.flowget.app.feature.common.FlowGradientButton
 import com.flowget.app.feature.common.FlowTopBar
+import com.flowget.app.feature.common.flowBackdrop
 import com.flowget.app.feature.common.IosLargeTitle
 import com.flowget.app.feature.common.IosSearchField
 import com.flowget.app.feature.common.InfoBanner
@@ -120,6 +134,7 @@ import com.flowget.app.feature.common.ProgressLine
 import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.TagBadge
+import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -218,7 +233,7 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             IosLargeTitle(
                 title = "任务",
@@ -246,15 +261,20 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showAdd = true; prefillLink = "" },
-                shape = RoundedCornerShape(26.dp),
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = Color.White,
-                elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp, pressedElevation = 3.dp),
-                icon = { Icon(Icons.Default.Add, null) },
-                text = { Text("添加下载", fontWeight = FontWeight.SemiBold) }
-            )
+            val fabShape = RoundedCornerShape(999.dp)
+            Row(
+                modifier = Modifier
+                    .shadow(10.dp, fabShape, clip = false)
+                    .clip(fabShape)
+                    .background(FlowTokens.primaryGradient)
+                    .clickable { showAdd = true; prefillLink = "" }
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.CloudDownload, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("新建下载", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
         }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
@@ -265,8 +285,8 @@ fun HomeScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf("ACTIVE" to "进行中", "DONE" to "已完成", "FAILED" to "失败", "DELETED" to "已删除", "ALL" to "全部").forEach { (key, label) ->
@@ -274,29 +294,32 @@ fun HomeScreen(
                 }
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val types = listOf("ALL" to "全部", "VIDEO" to "视频", "AUDIO" to "音频", "IMAGE" to "图片", "DOC" to "文档", "ARCHIVE" to "压缩包", "BT" to "BT")
                 LazyRowCompact(items = types, selected = typeFilter, onSelect = { typeFilter = it }, modifier = Modifier.weight(1f))
-                IconButton(onClick = { sortDesc = !sortDesc }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Sort, "排序", modifier = Modifier.size(18.dp))
-                }
+                FlowGlassIconButton(
+                    icon = Icons.Default.Sort,
+                    contentDescription = "排序",
+                    onClick = { sortDesc = !sortDesc },
+                    size = 34.dp
+                )
             }
             if (filtered.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyState(
                         title = when (statusFilter) { "ACTIVE" -> "暂无进行中的下载"; "FAILED" -> "没有失败任务"; else -> "暂无任务" },
-                        subtitle = "粘贴直链、磁力或种子文件即可开始下载；支持多线程分段与断点续传",
-                        icon = Icons.Default.Download
+                        subtitle = "粘贴直链、磁力或种子文件即可开始下载",
+                        icon = Icons.Default.CloudDownload
                     )
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 8.dp, 12.dp, 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp, 10.dp, 14.dp, 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(filtered, key = { it.id }) { task ->
                         val mediaLike = task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true ||
@@ -516,9 +539,9 @@ private fun TaskCard(
     onMore: () -> Unit
 ) {
     val statusColor = when (task.status) {
-        "COMPLETED" -> Color(0xFF2E7D32)
+        "COMPLETED" -> FlowTokens.Green
         "FAILED" -> MaterialTheme.colorScheme.error
-        "PAUSED" -> Color(0xFFEF6C00)
+        "PAUSED" -> FlowTokens.Amber
         "DELETED" -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.primary
     }
@@ -539,96 +562,128 @@ private fun TaskCard(
         task.name.matches(Regex(".*\\.(apk)$", RegexOption.IGNORE_CASE)) -> "应用"
         else -> "文件"
     }
-    Card(
+    val typeIcon = when {
+        task.type == "BT" -> Icons.Default.Link
+        task.type == "M3U8" || task.type == "DASH" -> Icons.Default.VideoLibrary
+        typeLabel == "视频" -> Icons.Default.VideoLibrary
+        typeLabel == "音频" -> Icons.Default.MusicNote
+        typeLabel == "图片" -> Icons.Default.Image
+        typeLabel == "压缩包" || typeLabel == "应用" || typeLabel == "文件" -> Icons.Default.InsertDriveFile
+        else -> Icons.Default.Download
+    }
+    val iconTint = when {
+        task.status == "FAILED" -> FlowTokens.Red
+        task.status == "PAUSED" -> FlowTokens.Amber
+        task.status == "COMPLETED" -> FlowTokens.Green
+        task.type == "BT" -> FlowTokens.Violet
+        else -> FlowTokens.Blue
+    }
+    val shape = RoundedCornerShape(22.dp)
+    Surface(
         modifier = Modifier.fillMaxWidth().clickable { onOpen() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(40.dp).background(statusColor.copy(alpha = 0.13f), RoundedCornerShape(11.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        when (task.status) {
-                            "COMPLETED" -> Icons.Default.CheckCircle
-                            "FAILED" -> Icons.Default.Error
-                            "PAUSED" -> Icons.Default.Pause
-                            else -> if (task.type == "BT") Icons.Default.Link else Icons.Default.Download
-                        },
-                        contentDescription = null,
-                        tint = statusColor,
-                        modifier = Modifier.size(22.dp)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(
+                Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(statusColor.copy(alpha = 0.95f), statusColor.copy(alpha = 0.35f))
+                        )
+                    )
+            )
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 14.dp, top = 14.dp, bottom = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(
+                                Brush.verticalGradient(listOf(iconTint, iconTint.copy(alpha = 0.68f)))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(typeIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(task.name, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            TagBadge(typeLabel, MaterialTheme.colorScheme.primary)
+                            TagBadge(statusLabel, statusColor)
+                            if (task.priority > 0) TagBadge("置顶", FlowTokens.Red)
+                            task.tags?.takeIf { it.isNotBlank() }?.let { TagBadge(it.take(10), FlowTokens.Violet) }
+                        }
+                    }
+                    FlowGlassIconButton(
+                        icon = Icons.Default.MoreVert,
+                        contentDescription = "更多",
+                        onClick = onMore,
+                        size = 32.dp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        background = MaterialTheme.colorScheme.surfaceVariant
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(task.name, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TagBadge(typeLabel)
-                        TagBadge(statusLabel, statusColor)
-                        if (task.priority > 0) TagBadge("置顶", Color(0xFFD32F2F))
-                        task.tags?.takeIf { it.isNotBlank() }?.let { TagBadge(it.take(12)) }
+                Spacer(Modifier.height(11.dp))
+                if (task.status == "DOWNLOADING" || task.status == "CONNECTING" || task.status == "PAUSED" || task.status == "QUEUED" || task.status == "MERGING" || task.status == "VERIFYING") {
+                    ProgressLine(task.doneBytes, task.size)
+                    Spacer(Modifier.height(7.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            buildString {
+                                if (task.size > 0) append("${Formatters.bytes(task.doneBytes)} / ${Formatters.bytes(task.size)} · ${Formatters.percent(task.doneBytes, task.size)}%")
+                                else append(Formatters.bytes(task.doneBytes))
+                            },
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            Formatters.speed(task.speed),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.09f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
+                } else if (task.status == "COMPLETED") {
+                    Text("${Formatters.bytes(task.size)} · ${Formatters.etaClock(task.completedAt ?: task.updatedAt)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else if (task.status == "FAILED") {
+                    Text("${task.errorTitle ?: "下载失败"}${task.errorSuggestion?.let { " · $it" } ?: ""}", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                } else if (task.status == "DELETED") {
+                    Text("已删除 · 可重试重新下载", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = onMore, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多", modifier = Modifier.size(18.dp)) }
-            }
-            Spacer(Modifier.height(8.dp))
-            if (task.status == "DOWNLOADING" || task.status == "CONNECTING" || task.status == "PAUSED" || task.status == "QUEUED" || task.status == "MERGING" || task.status == "VERIFYING") {
-                ProgressLine(task.doneBytes, task.size)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        buildString {
-                            if (task.size > 0) append("${Formatters.bytes(task.doneBytes)} / ${Formatters.bytes(task.size)} · ${Formatters.percent(task.doneBytes, task.size)}%")
-                            else append(Formatters.bytes(task.doneBytes))
-                        },
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(Formatters.speed(task.speed), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
-                }
-            } else if (task.status == "COMPLETED") {
-                Text("${Formatters.bytes(task.size)} · ${Formatters.etaClock(task.completedAt ?: task.updatedAt)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (task.status == "FAILED") {
-                Text("${task.errorTitle ?: "下载失败"}${task.errorSuggestion?.let { " · $it" } ?: ""}", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            } else if (task.status == "DELETED") {
-                Text("已删除 · 可重试重新下载", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                when (task.status) {
-                    "DOWNLOADING", "CONNECTING", "MERGING", "VERIFYING" -> {
-                        OutlinedButton(onClick = onPause, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Icon(Icons.Default.Pause, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("暂停", fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    when (task.status) {
+                        "DOWNLOADING", "CONNECTING", "MERGING", "VERIFYING" -> {
+                            FlowActionChip(text = "暂停", icon = Icons.Default.Pause, onClick = onPause)
+                        }
+                        "PAUSED", "QUEUED" -> {
+                            FlowActionChip(text = "继续", icon = Icons.Default.PlayArrow, primary = true, onClick = onResume)
+                        }
+                        "FAILED" -> {
+                            FlowActionChip(text = "重试", icon = Icons.Default.Refresh, primary = true, onClick = onRetry)
+                        }
+                        "COMPLETED" -> {
+                            FlowActionChip(text = "播放/打开", icon = Icons.Default.PlayArrow, primary = true, onClick = onPlay)
                         }
                     }
-                    "PAUSED", "QUEUED" -> {
-                        Button(onClick = onResume, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("继续", fontSize = 12.sp)
-                        }
+                    if ((task.status == "DOWNLOADING" || task.status == "PAUSED") && (task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true || task.type == "BT")) {
+                        FlowActionChip(text = "边下边播", icon = Icons.Default.VideoLibrary, onClick = onPlay)
                     }
-                    "FAILED" -> {
-                        Button(onClick = onRetry, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Icon(Icons.Default.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("重试", fontSize = 12.sp)
-                        }
+                    Spacer(Modifier.weight(1f))
+                    if (task.size > 0 && task.status == "DOWNLOADING") {
+                        Text(Formatters.eta((task.size - task.doneBytes).coerceAtLeast(0), task.speed), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    "COMPLETED" -> {
-                        OutlinedButton(onClick = onPlay, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("播放/打开", fontSize = 12.sp)
-                        }
-                    }
-                }
-                if ((task.status == "DOWNLOADING" || task.status == "PAUSED") && (task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true || task.type == "BT")) {
-                    OutlinedButton(onClick = onPlay, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                        Icon(Icons.Default.VideoLibrary, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("边下边播", fontSize = 12.sp)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (task.size > 0 && task.status == "DOWNLOADING") {
-                    Text(Formatters.eta((task.size - task.doneBytes).coerceAtLeast(0), task.speed), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -807,18 +862,22 @@ fun AddTaskDialog(
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize().flowBackdrop()) {
             Scaffold(
+                containerColor = Color.Transparent,
                 topBar = {
-                    TopAppBar(
-                        title = { Text("新建下载任务", fontWeight = FontWeight.SemiBold) },
-                        navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") } },
+                    FlowTopBar(
+                        title = "新建下载",
+                        subtitle = "直链 · 磁力 · 网盘 · 短视频",
+                        onBack = onDismiss,
                         actions = {
                             val clip = try {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                             } catch (_: Throwable) { "" }
-                            TextButton(onClick = { if (clip.isNotBlank()) { text = clip; scope.launch { analyze() } } }) { Text("粘贴") }
+                            FlowActionChip(text = "粘贴", icon = Icons.Default.ContentPaste, onClick = {
+                                if (clip.isNotBlank()) { text = clip; scope.launch { analyze() } }
+                            })
                         }
                     )
                 }
@@ -886,7 +945,7 @@ fun AddTaskDialog(
                             Text(p.fileName, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                             Spacer(Modifier.height(4.dp))
                             Text("大小：${if (p.totalSize > 0) Formatters.bytes(p.totalSize) else "未知"} · 类型：${p.mimeType}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("分段下载：${if (p.supportsRanges) "支持 Range 多线程" else "不支持 Range，将自动回退单线程"}", fontSize = 12.sp, color = if (p.supportsRanges) Color(0xFF2E7D32) else Color(0xFFEF6C00))
+                            Text("分段下载：${if (p.supportsRanges) "支持 Range 多线程" else "不支持 Range，将自动回退单线程"}", fontSize = 12.sp, color = if (p.supportsRanges) FlowTokens.Green else FlowTokens.Amber)
                         }
                         Spacer(Modifier.height(10.dp))
                     }
@@ -927,9 +986,12 @@ fun AddTaskDialog(
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
-                            Button(onClick = { startSingle() }, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Default.Download, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("开始下载")
-                            }
+                            FlowGradientButton(
+                                text = "开始下载",
+                                icon = Icons.Default.Download,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { startSingle() }
+                            )
                         }
                     }
 
@@ -937,7 +999,7 @@ fun AddTaskDialog(
                         SectionCard(title = "批量导入（${batchItems.count { it.valid }} 条有效 / 共 ${batchItems.size} 条）") {
                             batchItems.forEach { item ->
                                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (item.valid) Icons.Default.CheckCircle else Icons.Default.Error, null, tint = if (item.valid) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                    Icon(if (item.valid) Icons.Default.CheckCircle else Icons.Default.Error, null, tint = if (item.valid) FlowTokens.Green else MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(item.normalizedUrl.take(90), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

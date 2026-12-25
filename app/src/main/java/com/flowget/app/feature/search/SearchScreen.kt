@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -93,6 +94,7 @@ import com.flowget.app.feature.common.MainViewModel
 import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.TagBadge
+import com.flowget.app.ui.theme.FlowTokens
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -108,7 +110,7 @@ fun SearchScreen(
 ) {
     var tab by remember { mutableStateOf(0) }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             IosLargeTitle(
                 title = "搜索",
@@ -304,14 +306,16 @@ private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser:
             ResultType.WEB -> onOpenBrowser(item.detailPage ?: item.entry)
         }
     }
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth().clickable { primaryAction() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        shape = RoundedCornerShape(12.dp)
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = 1.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f))
     ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(item.title, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.padding(14.dp)) {
+            Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (item.snippet.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
                 Text(item.snippet, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 17.sp)
@@ -321,14 +325,14 @@ private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser:
                 TagBadge(item.sourceName.ifBlank { item.source }.take(14), groupColor(item.type))
                 if (item.fileType.isNotBlank()) TagBadge(fileTypeLabel(item.fileType))
                 if (item.size > 0) Text(Formatters.bytes(item.size), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (item.seeds > 0) Text("做种 ${item.seeds}", fontSize = 11.sp, color = Color(0xFF2E7D32))
+                if (item.seeds > 0) Text("做种 ${item.seeds}", fontSize = 11.sp, color = FlowTokens.Green)
                 if (item.time > 0) Text(Formatters.etaClock(item.time), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (item.type == ResultType.CLOUD) {
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TagBadge(item.cloudProvider ?: "网盘", Color(0xFF00897B))
-                    if (item.requiresExtractCode) TagBadge(if (item.extractCode != null) "提取码 ${item.extractCode}" else "需要提取码", Color(0xFFEF6C00)) else TagBadge("无需提取码", Color(0xFF2E7D32))
+                    TagBadge(item.cloudProvider ?: "网盘", FlowTokens.Cyan)
+                    if (item.requiresExtractCode) TagBadge(if (item.extractCode != null) "提取码 ${item.extractCode}" else "需要提取码", FlowTokens.Amber) else TagBadge("无需提取码", FlowTokens.Green)
                     if (!item.canDownload || item.accessRestricted) TagBadge("受访问限制", MaterialTheme.colorScheme.error)
                 }
             }
@@ -364,9 +368,9 @@ private fun SourceManagerTab(vm: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         SectionCard(title = "内置全网网页搜索（始终启用，无需配置）") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagBadge("WEB", Color(0xFF007AFF))
-                TagBadge(searchEngineLabel(settings.searchEngine), Color(0xFF34C759))
-                TagBadge("规则提取", Color(0xFFAF52DE))
+                TagBadge("WEB", FlowTokens.Blue)
+                TagBadge(searchEngineLabel(settings.searchEngine), FlowTokens.Green)
+                TagBadge("规则提取", FlowTokens.Violet)
             }
             Spacer(Modifier.height(8.dp))
             Text("搜索引擎由「设置 → 浏览器 → 默认搜索引擎」决定，可在设置中切换（必应 / 百度 / Google / DuckDuckGo）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -396,7 +400,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
                             Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TagBadge(s.type)
-                                TagBadge(if (s.enabled) "已启用" else "已禁用", if (s.enabled) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant)
+                                TagBadge(if (s.enabled) "已启用" else "已禁用", if (s.enabled) FlowTokens.Green else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(s.configJson, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -662,7 +666,7 @@ private fun ImageResultRow(
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(item.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (item.lowConfidence) TagBadge("低置信度", Color(0xFFEF6C00)) else TagBadge("${(item.relevance * 100).toInt()}%", Color(0xFF2E7D32))
+            if (item.lowConfidence) TagBadge("低置信度", FlowTokens.Amber) else TagBadge("${(item.relevance * 100).toInt()}%", FlowTokens.Green)
         }
         Text("来源：${item.sourceName} · 相关度 ${"%.0f".format(item.relevance * 100)}%" + if (item.matchedPositionMs >= 0) " · 匹配位置 ${Formatters.duration(item.matchedPositionMs)}" else "", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -694,11 +698,11 @@ private fun LinearProgressRow(text: String) {
 }
 
 private fun groupColor(type: ResultType): Color = when (type) {
-    ResultType.BT -> Color(0xFF6A4FB3)
-    ResultType.CLOUD -> Color(0xFF00897B)
-    ResultType.MEDIA -> Color(0xFFEF6C00)
-    ResultType.DIRECT -> Color(0xFF1565C0)
-    ResultType.WEB -> Color(0xFF546E7A)
+    ResultType.BT -> FlowTokens.Violet
+    ResultType.CLOUD -> FlowTokens.Cyan
+    ResultType.MEDIA -> FlowTokens.Amber
+    ResultType.DIRECT -> FlowTokens.Blue
+    ResultType.WEB -> Color(0xFF6B7C93)
 }
 
 private fun fileTypeLabel(key: String): String = when (key) {

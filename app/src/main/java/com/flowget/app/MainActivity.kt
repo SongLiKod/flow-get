@@ -25,11 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -75,7 +75,9 @@ import com.flowget.app.feature.browser.BrowserScreen
 import com.flowget.app.feature.browser.NetdiskScreen
 import com.flowget.app.feature.browser.RssScreen
 import com.flowget.app.feature.browser.ShortVideoScreen
+import com.flowget.app.feature.common.FlowLogoBadge
 import com.flowget.app.feature.common.MainViewModel
+import com.flowget.app.feature.common.flowBackdrop
 import com.flowget.app.feature.files.LibraryScreen
 import com.flowget.app.feature.player.PlayerScreen
 import com.flowget.app.feature.search.SearchScreen
@@ -84,7 +86,9 @@ import com.flowget.app.feature.settings.SettingsScreen
 import com.flowget.app.feature.task.HomeScreen
 import com.flowget.app.feature.task.TaskDetailScreen
 import com.flowget.app.feature.task.TorrentPreviewDialog
+import com.flowget.app.ui.theme.FlowTokens
 import com.flowget.app.ui.theme.FlowgetTheme
+import androidx.compose.foundation.layout.navigationBarsPadding
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.File
@@ -229,11 +233,11 @@ class MainActivity : ComponentActivity() {
 private data class BottomItem(val route: String, val label: String, val icon: ImageVector)
 
 private val BOTTOM_ITEMS = listOf(
-    BottomItem("home", "任务", Icons.Default.Download),
+    BottomItem("home", "任务", Icons.Default.CloudDownload),
     BottomItem("browser", "浏览器", Icons.Default.Public),
     BottomItem("search", "搜索", Icons.Default.Search),
-    BottomItem("library", "媒体", Icons.Default.Folder),
-    BottomItem("settings", "设置", Icons.Default.Settings)
+    BottomItem("library", "媒体", Icons.Default.VideoLibrary),
+    BottomItem("settings", "设置", Icons.Default.Tune)
 )
 
 @Composable
@@ -284,14 +288,14 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
     }
 
     val showBottom = currentRoute in BOTTOM_ITEMS.map { it.route }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(Modifier.fillMaxSize().flowBackdrop()) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = Color.Transparent,
             snackbarHost = {
                 SnackbarHost(
                     snackbarHostState,
-                    modifier = Modifier.padding(bottom = if (showBottom) 92.dp else 4.dp, start = 12.dp, end = 12.dp)
+                    modifier = Modifier.padding(bottom = if (showBottom) 96.dp else 4.dp, start = 12.dp, end = 12.dp)
                 )
             }
         ) { padding ->
@@ -398,42 +402,49 @@ private fun IosFloatingTabBar(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val shape = RoundedCornerShape(26.dp)
     Surface(
-        modifier = modifier.fillMaxWidth().height(64.dp).shadow(14.dp, RoundedCornerShape(32.dp), clip = false),
-        shape = RoundedCornerShape(32.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        modifier = modifier.fillMaxWidth().height(66.dp).shadow(16.dp, shape, clip = false),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             BOTTOM_ITEMS.forEach { item ->
                 val selected = currentRoute == item.route
-                val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                Column(
+                val tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(vertical = 5.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.11f) else Color.Transparent)
-                        .clickable { onSelect(item.route) }
-                        .padding(vertical = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(20.dp))
+                        .then(
+                            if (selected) Modifier.background(FlowTokens.primaryGradient)
+                            else Modifier.background(Color.Transparent)
+                        )
+                        .clickable { onSelect(item.route) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(item.icon, contentDescription = item.label, tint = tint, modifier = Modifier.width(23.dp).height(23.dp))
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        item.label,
-                        color = tint,
-                        fontSize = 10.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(item.icon, contentDescription = item.label, tint = tint, modifier = Modifier.width(21.dp).height(21.dp))
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            item.label,
+                            color = tint,
+                            fontSize = 10.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
