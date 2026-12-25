@@ -6,13 +6,22 @@
 | 检查项 | 命令 | 结果 |
 |---|---|---|
 | Kotlin 编译 | `./gradlew :app:compileDebugKotlin` | 通过 |
-| 单元测试（31 项） | `./gradlew :app:testDebugUnitTest` | 通过（31/31） |
+| 单元测试（34 项） | `./gradlew :app:testDebugUnitTest` | 通过（34/34） |
 | Debug APK | `./gradlew :app:assembleDebug` | 通过（app-debug.apk，含 arm64-v8a/armeabi-v7a/x86_64 libtorrent4j.so） |
 | Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（签名 APK 输出到 `dist/`，版本号取自 `version.properties`） |
 | 原生库/资产检查 | `unzip -l app-*.apk` | 3 个 ABI 的 libtorrent4j.so、assets/adapters 配置、assets/legal 均包含 |
 | Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode/versionName 取自 version.properties、minSdk 26、targetSdk 35；服务/接收器/FileProvider 已声明 |
 
 **说明：**本环境无 Android 模拟器/实体设备，未执行仪器/UI 自动化测试；已执行编译、JVM 单测、APK 构建与 Manifest/APK 结构检查。
+
+## 0.5 v1.4.0 合集/压缩包全量播放与导出（2026-12-25）
+- 反馈问题：下载的压缩包/多文件合集内有多集视频，播放与导出都只处理其中一集。
+- 根因：任务级 `savePath` 仅指向第一个选中媒体文件（BT 多文件）或压缩包本身；播放器只读取 `savePath` 单文件，导出只导出 `savePath` 单文件，未解析任务下全部媒体或压缩包内容。
+- 修复：
+  - 新增 `core/task/TaskMediaFiles.kt`：BT 多文件/目录任务列出全部选中音视频；压缩包（ZIP/RAR/7Z/分卷）按需解压到同目录 `_files` 并用 `.flowget_extracted` 完成标记，失败清理不完整目录；导出源对多文件返回合集根目录、对压缩包返回解压后的全部内容目录。
+  - `PlayerScreen` 接入合集播放列表：异步解析全部集数，顶部显示“第 x/y 集”，提供选集列表与上一集/下一集，单集播放结束自动连播下一集，每集独立记录续播位置。
+  - 任务卡片/任务详情对压缩包提供播放合集入口；任务级导出改为导出全部集数/整棵目录，媒体库与文件页仍支持单独导出某个文件。
+- 验证：新增 `TaskMediaFilesTest` 3 项（媒体过滤排序、压缩包识别、真实 ZIP 解压全部内容与缓存标记），全套 34 项 JVM 单测通过；真机 ZIP/RAR/7Z 与多文件 BT 回归待执行。
 
 ## 0.6 v1.3.0 私有目录文件导出（2026-12-25）
 - 需求：默认下载目录位于应用专属目录（`Android/data/.../files/Download/Flowget`），其他应用/文件管理器不可直接访问，需要导出到外部可见目录。
@@ -86,7 +95,7 @@
 ## 2. 需求覆盖统计
 - FR 需求条目：81 条均有对应代码路径；设备/网络/站点依赖项以第 1.1 节“仍需真机验证”为准，不宣称已在本环境全部实测通过
 - DEV 开发功能条目：144 项均有对应实现文件与入口；工程采用单模块 + AppContainer 手工装配，等价覆盖文档模块职责
-- 单测：31 项通过（解析器/状态机/分片/流媒体小分片与头尾顺序/MP4 虚拟快速启动映射/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识/导出唯一命名与目录统计）
+- 单测：34 项通过（解析器/状态机/分片/流媒体小分片与头尾顺序/MP4 虚拟快速启动映射/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识/导出唯一命名与目录统计/合集媒体扫描与压缩包全量解压）
 - 合规：DRM 不破解、网盘访问边界、无广告/追踪 SDK、首启版权与隐私同意；搜索默认启用内置公开网页检索，不预装资源站点
 - 安全修正：下载/探测强制 identity 编码；签名口令不再硬编码在构建脚本；存储与日志脱敏规则保持不变
 ## 3. FR 需求逐条实现映射

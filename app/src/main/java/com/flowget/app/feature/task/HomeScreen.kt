@@ -119,6 +119,7 @@ import com.flowget.app.core.network.ProbeResult
 import com.flowget.app.core.network.RangeProbe
 import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.task.ClipboardHelper
+import com.flowget.app.core.task.TaskMediaFiles
 import com.flowget.app.feature.common.ConfirmDialog
 import com.flowget.app.feature.common.EmptyState
 import com.flowget.app.feature.common.ExportFileDialog
@@ -169,6 +170,19 @@ fun HomeScreen(
     var speedTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
     var tagTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
     var exportFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    fun prepareTaskExport(taskId: String) {
+        scope.launch {
+            val entity = try { vm.engine.getTask(taskId) } catch (_: Throwable) { null }
+            if (entity == null) { vm.toast("任务不存在"); return@launch }
+            vm.toast("正在准备导出内容…")
+            when (val res = TaskMediaFiles.exportSource(entity, vm.db, vm.container.storage)) {
+                is FlowResult.Success -> exportFile = res.data
+                is FlowResult.Failure -> vm.toast("无法导出：${res.detail ?: res.code.title}")
+                else -> { }
+            }
+        }
+    }
     var clipboardPrompt by remember { mutableStateOf<String?>(null) }
     var lastClipboard by remember { mutableStateOf("") }
     var sortDesc by remember { mutableStateOf(true) }
@@ -325,8 +339,10 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(filtered, key = { it.id }) { task ->
+                        val archiveLike = TaskMediaFiles.isArchiveName(task.name)
                         val mediaLike = task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true ||
                             task.type == "BT" || task.type == "M3U8" || task.type == "DASH" || task.type == "SHORTVIDEO" ||
+                            archiveLike ||
                             task.name.matches(Regex(".*\\.(mp4|mkv|webm|avi|mov|flv|ts|m3u8|mpd|mp3|m4a|aac|flac|wav|ogg)$", RegexOption.IGNORE_CASE))
                         TaskCard(
                             task = task,
@@ -344,11 +360,7 @@ fun HomeScreen(
                             onPause = { scope.launch { vm.engine.pause(task.id) } },
                             onResume = { scope.launch { vm.engine.resume(task.id) } },
                             onRetry = { scope.launch { vm.engine.retry(task.id) } },
-                            onExport = {
-                                val path = task.savePath
-                                val f = path?.let { java.io.File(it) }
-                                if (f != null && f.exists()) exportFile = f else vm.toast("文件尚未下载完成")
-                            },
+                            onExport = { prepareTaskExport(task.id) },
                             onMore = { actionTarget = task }
                         )
                     }
@@ -368,9 +380,8 @@ fun HomeScreen(
                     TaskMenuAction("查看详情") { actionTarget = null; onOpenTask(target.id) }
                     if (target.savePath != null) TaskMenuAction("播放/打开") { actionTarget = null; onOpenPlayer(target.id) }
                     if (target.savePath != null) TaskMenuAction("导出到外部目录") {
-                        val f = java.io.File(target.savePath!!)
                         actionTarget = null
-                        if (f.exists()) exportFile = f else vm.toast("文件不存在，无法导出")
+                        prepareTaskExport(target.id)
                     }
                     TaskMenuAction("重命名") { renameTarget = target; actionTarget = null }
                     TaskMenuAction("移动存储目录") { moveTarget = target; actionTarget = null }

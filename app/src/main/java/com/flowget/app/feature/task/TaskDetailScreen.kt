@@ -74,6 +74,7 @@ import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.common.Redactor
 import com.flowget.app.core.download.TaskSnapshot
 import com.flowget.app.core.file.FileOpener
+import com.flowget.app.core.task.TaskMediaFiles
 import com.flowget.app.core.task.UsageStats
 import com.flowget.app.core.task.UsageTotals
 import com.flowget.app.feature.common.ConfirmDialog
@@ -114,6 +115,19 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
     var expandedMenu by remember { mutableStateOf(false) }
     var priorityMenuFor by remember { mutableStateOf<Int?>(null) }
     var exportFile by remember { mutableStateOf<File?>(null) }
+
+    fun prepareTaskExport() {
+        scope.launch {
+            val entity = try { vm.engine.getTask(taskId) } catch (_: Throwable) { null }
+            if (entity == null) { vm.toast("任务不存在"); return@launch }
+            vm.toast("正在准备导出内容…")
+            when (val res = TaskMediaFiles.exportSource(entity, vm.db, vm.container.storage)) {
+                is com.flowget.app.core.common.FlowResult.Success -> exportFile = res.data
+                is com.flowget.app.core.common.FlowResult.Failure -> vm.toast("无法导出：${res.detail ?: res.code.title}")
+                else -> { }
+            }
+        }
+    }
 
     LaunchedEffect(taskId) {
         while (true) {
@@ -156,7 +170,7 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                             expandedMenu = false
                             val path = t?.savePath
                             val f = path?.let { File(it) }
-                            if (f != null && f.exists()) exportFile = f else vm.toast("文件尚未下载完成")
+                            if (f != null && f.exists()) prepareTaskExport() else vm.toast("文件尚未下载完成")
                         })
                         if (t?.type == "BT") {
                             DropdownMenuItem(text = { Text("导出 .torrent") }, onClick = {
@@ -235,8 +249,8 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (t.mimeType?.startsWith("video/") == true || t.mimeType?.startsWith("audio/") == true || t.type == "BT" || t.type == "M3U8" || t.type == "DASH") {
-                        FlowActionChip(text = "播放 / 边下边播", icon = Icons.Default.PlayArrow, primary = true, onClick = { onPlay(taskId) })
+                    if (t.mimeType?.startsWith("video/") == true || t.mimeType?.startsWith("audio/") == true || t.type == "BT" || t.type == "M3U8" || t.type == "DASH" || TaskMediaFiles.isArchiveName(t.name)) {
+                        FlowActionChip(text = if (TaskMediaFiles.isArchiveName(t.name)) "播放合集" else "播放 / 边下边播", icon = Icons.Default.PlayArrow, primary = true, onClick = { onPlay(taskId) })
                     }
                     FlowActionChip(text = "打开文件", icon = Icons.Default.Download, onClick = {
                         val path = t.savePath
@@ -250,7 +264,7 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                     })
                     FlowActionChip(text = "导出", icon = Icons.Default.Share, onClick = {
                         val path = t.savePath
-                        if (path != null && File(path).exists()) exportFile = File(path) else vm.toast("文件尚未下载完成")
+                        if (path != null && File(path).exists()) prepareTaskExport() else vm.toast("文件尚未下载完成")
                     })
                     FlowActionChip(text = "重新下载", icon = Icons.Default.Refresh, onClick = { scope.launch { vm.engine.reDownload(taskId) } })
                 }

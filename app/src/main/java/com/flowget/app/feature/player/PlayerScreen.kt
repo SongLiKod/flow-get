@@ -23,17 +23,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
@@ -57,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,9 +93,11 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.flowget.app.core.common.FlowResult
 import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.common.HeadersJson
 import com.flowget.app.core.download.TaskState
+import com.flowget.app.core.task.TaskMediaFiles
 import com.flowget.app.core.player.AudioPlaybackService
 import com.flowget.app.core.player.DlnaDevice
 import com.flowget.app.core.player.OnlineSubtitle
@@ -152,6 +160,12 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     var tracks by remember { mutableStateOf<Tracks?>(null) }
     var autoRetryCount by remember { mutableStateOf(0) }
     var btSequentialRequested by remember { mutableStateOf(false) }
+    var playlist by remember(taskId, path) { mutableStateOf(if (path != null) listOf(File(path)) else emptyList()) }
+    var playlistIndex by remember(taskId, path) { mutableStateOf(0) }
+    var playlistResolved by remember(taskId, path) { mutableStateOf(path != null) }
+    var playlistError by remember(taskId, path) { mutableStateOf<String?>(null) }
+    var showPlaylist by remember { mutableStateOf(false) }
+    var playbackEnded by remember { mutableStateOf(false) }
 
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -161,8 +175,27 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         }
     }
 
-    val mediaId = taskId ?: path ?: "unknown"
-    val displayTitle = task?.name ?: titleArg ?: path?.let { File(it).name } ?: "播放"
+    val activePlaylistFile = playlist.getOrNull(playlistIndex.coerceIn(0, (playlist.size - 1).coerceAtLeast(0)))
+    val mediaId = path ?: activePlaylistFile?.absolutePath ?: taskId ?: "unknown"
+    val mediaIdState = rememberUpdatedState(mediaId)
+    val displayTitle = when {
+        path != null -> titleArg ?: File(path).name
+        playlist.size > 1 && activePlaylistFile != null -> activePlaylistFile.nameWithoutExtension
+        else -> task?.name ?: activePlaylistFile?.nameWithoutExtension ?: titleArg ?: path?.let { File(it).name } ?: "播放"
+    }
+
+    fun selectEpisode(index: Int) {
+        if (index !in playlist.indices || index == playlistIndex) return
+        playlistIndex = index
+        pendingPosition = 0L
+        prepared = false
+        durationMs = 0L
+        positionMs = 0L
+        bufferedMs = 0L
+        errorText = null
+        autoRetryCount = 0
+        playbackEnded = false
+    }
 
     fun buildSource(pl: ExoPlayer, currentTask: com.flowget.app.core.download.TaskSnapshot?, startMs: Long) {
         val uri: Uri
@@ -175,13 +208,9 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         } else if (currentTask != null) {
             val savedPath = currentTask.savePath
             val savedFile = savedPath?.let { File(it) }
-            val playbackFile = when {
-                savedFile?.isFile == true -> savedFile
-                savedFile?.isDirectory == true -> savedFile.walkTopDown()
-                    .filter { it.isFile && it.length() > 0 && (it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "ts", "m4v", "mp3", "m4a", "aac", "flac", "wav", "ogg")) }
-                    .maxByOrNull { it.length() }
-                else -> null
-            }
+            val playlistFile = playlist.getOrNull(playlistIndex.coerceIn(0, (playlist.size - 1).coerceAtLeast(0)))
+            val playbackFile = playlistFile?.takeIf { it.isFile && it.exists() }
+                ?: if (savedFile?.isFile == true) savedFile else null
             val completed = currentTask.status == TaskState.COMPLETED.name && playbackFile != null
             if (completed && playbackFile != null) {
                 uri = Uri.fromFile(playbackFile)
@@ -242,6 +271,8 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                     prepared = true
                     val d = pl.duration
                     if (d != C.TIME_UNSET && d > 0) durationMs = d
+                } else if (state == Player.STATE_ENDED) {
+                    playbackEnded = true
                 }
             }
             override fun onTracksChanged(t: Tracks) { tracks = t }
@@ -255,6 +286,45 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     // 准备/切换源
     val completedKey = task?.status == TaskState.COMPLETED.name
     val taskReady = task != null
+    val needPlaylist = taskId != null && path == null && completedKey
+    // 已完成任务解析全部可播放媒体（BT 多文件/目录/压缩包）
+    LaunchedEffect(taskId, completedKey, path) {
+        val t = task
+        if (taskId == null || path != null) return@LaunchedEffect
+        if (t != null && t.status == TaskState.COMPLETED.name && !playlistResolved) {
+            val entity = try { vm.db.taskDao().getById(taskId) } catch (_: Throwable) { null }
+            if (entity == null) {
+                playlist = emptyList()
+                playlistError = "任务不存在或已被删除"
+                playlistResolved = true
+                return@LaunchedEffect
+            }
+            when (val res = TaskMediaFiles.playableFiles(entity, vm.db, vm.container.storage)) {
+                is FlowResult.Success -> {
+                    playlist = res.data
+                    playlistIndex = 0
+                    playlistError = if (res.data.isEmpty()) "未找到可播放的视频文件" else null
+                }
+                is FlowResult.Failure -> {
+                    playlist = emptyList()
+                    playlistError = res.detail ?: res.code.title
+                }
+                else -> { playlist = emptyList(); playlistError = "读取媒体列表已取消" }
+            }
+            playlistResolved = true
+        }
+    }
+    // 播放结束后自动切换下一集
+    LaunchedEffect(playbackEnded, playlist.size, playlistIndex) {
+        if (playbackEnded) {
+            if (playlist.size > 1 && playlistIndex < playlist.size - 1) {
+                delay(450)
+                selectEpisode(playlistIndex + 1)
+            } else {
+                playbackEnded = false
+            }
+        }
+    }
     // BT 边下边播：动态开启顺序下载，优先补齐文件头部连续分片
     LaunchedEffect(taskId, task?.type, completedKey) {
         val t = task
@@ -278,10 +348,15 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             }
         }
     }
-    LaunchedEffect(player, taskId, taskReady, completedKey, path, subtitleUri) {
+    LaunchedEffect(player, taskId, taskReady, completedKey, path, subtitleUri, playlistResolved, playlistIndex, playlist) {
         val pl = player ?: return@LaunchedEffect
         val t = task
         if (taskId != null && t == null) return@LaunchedEffect
+        if (needPlaylist && !playlistResolved) return@LaunchedEffect
+        if (needPlaylist && playlistError != null) {
+            errorText = playlistError
+            return@LaunchedEffect
+        }
         val start = if (pendingPosition > 0) pendingPosition else try {
             val saved = vm.container.playbackHistory.position(mediaId)
             if (saved > 5000) saved else 0L
@@ -291,7 +366,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     }
 
     // 进度轮询与播放历史保存
-    LaunchedEffect(player) {
+    LaunchedEffect(player, mediaId) {
         val pl = player ?: return@LaunchedEffect
         var lastSave = 0L
         while (true) {
@@ -313,7 +388,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         onDispose {
             try {
                 val pos = player?.currentPosition ?: 0L
-                if (pos > 0) vm.container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) { vm.container.playbackHistory.savePosition(mediaId, pos) }
+                if (pos > 0) vm.container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) { vm.container.playbackHistory.savePosition(mediaIdState.value, pos) }
             } catch (_: Throwable) { }
             try { player?.release() } catch (_: Throwable) { }
             player = null
@@ -450,7 +525,10 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                     Spacer(Modifier.height(14.dp))
                     CircularProgressIndicator(color = FlowTokens.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("正在准备播放…", color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
+                    val loadingText = if (taskId != null && task?.status == TaskState.COMPLETED.name && !playlistResolved) {
+                        "正在解析视频列表与压缩包内容…"
+                    } else "正在准备播放…"
+                    Text(loadingText, color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
                 }
             }
         }
@@ -468,17 +546,21 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                 ) {
                     FlowLogoBadge(size = 44.dp, shapeRadius = 14.dp)
                     Spacer(Modifier.height(12.dp))
-                    Text("播放失败", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                    Text(if (playlistError != null) "无法播放合集" else "播放失败", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                     Text(err, color = Color(0xFFFFB4B4), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
-                    if (currentTask?.status != TaskState.COMPLETED.name) {
+                    if (playlistError != null) {
+                        Text("若压缩包有密码或已损坏，请先在「媒体与文件 → 文件」中解压后再播放或导出。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
+                    } else if (currentTask?.status != TaskState.COMPLETED.name) {
                         Text("播放器已优先下载文件头部与尾部元数据；若视频尚未启用快速启动（moov 在文件末尾），可等待下载继续或完成后播放。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
                     }
-                    Spacer(Modifier.height(16.dp))
-                    FlowGradientButton(
-                        text = "重新尝试",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { errorText = null; prepared = false; player?.let { buildSource(it, currentTask, positionMs) } }
-                    )
+                    if (playlistError == null) {
+                        Spacer(Modifier.height(16.dp))
+                        FlowGradientButton(
+                            text = "重新尝试",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { errorText = null; prepared = false; player?.let { buildSource(it, currentTask, positionMs) } }
+                        )
+                    }
                 }
             }
         }
@@ -518,9 +600,17 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(FlowTokens.Cyan))
                                 Spacer(Modifier.width(5.dp))
-                                Text("${if (currentTask.status == TaskState.COMPLETED.name) "本地播放" else "边下边播"} · ${Formatters.speed(currentTask.speed)}", color = Color(0xFFCBD9EC), fontSize = 11.sp)
+                                val subText = buildString {
+                                    append(if (currentTask.status == TaskState.COMPLETED.name) "本地播放" else "边下边播")
+                                    if (playlist.size > 1) append(" · 第 ${playlistIndex + 1}/${playlist.size} 集")
+                                    if (currentTask.speed > 0) append(" · ${Formatters.speed(currentTask.speed)}")
+                                }
+                                Text(subText, color = Color(0xFFCBD9EC), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                    }
+                    if (playlist.size > 1) {
+                        IconButton(onClick = { showPlaylist = true }) { Icon(Icons.Default.PlaylistPlay, "选集", tint = Color.White) }
                     }
                     IconButton(onClick = { showTracks = true }) { Icon(Icons.Default.Settings, "音轨字幕", tint = Color.White) }
                     IconButton(onClick = { showMenu = true }) { Icon(Icons.Default.MoreVert, "更多", tint = Color.White) }
@@ -675,6 +765,15 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             title = { Text("播放设置") },
             text = {
                 Column {
+                    if (playlist.size > 1) {
+                        MenuRow("选集（共 ${playlist.size} 集，当前第 ${playlistIndex + 1} 集）") { showMenu = false; showPlaylist = true }
+                        if (playlistIndex > 0) MenuRow("上一集 · ${playlist[playlistIndex - 1].name.take(28)}") {
+                            showMenu = false; selectEpisode(playlistIndex - 1)
+                        }
+                        if (playlistIndex < playlist.size - 1) MenuRow("下一集 · ${playlist[playlistIndex + 1].name.take(28)}") {
+                            showMenu = false; selectEpisode(playlistIndex + 1)
+                        }
+                    }
                     MenuRow("倍速：${player?.playbackParameters?.speed ?: 1f}x") { showMenu = false; showSpeed = true }
                     MenuRow("画面缩放 ${"%.2f".format(zoom)}x / 比例：${when (resizeMode) { AspectRatioFrameLayout.RESIZE_MODE_FIT -> "适应"; AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "填充"; AspectRatioFrameLayout.RESIZE_MODE_FILL -> "拉伸"; else -> "裁剪" }}") { }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -708,7 +807,14 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                     }
                     MenuRow("后台音频播放") {
                         showMenu = false
-                        val url = if (path != null) Uri.fromFile(File(path)).toString() else if (currentTask?.status == TaskState.COMPLETED.name && currentTask.savePath != null) Uri.fromFile(File(currentTask.savePath!!)).toString() else currentTask?.let { vm.container.proxyServer.localUrl(it.id) } ?: ""
+                        val activeFile = playlist.getOrNull(playlistIndex)?.takeIf { it.exists() }
+                        val url = when {
+                            activeFile != null -> Uri.fromFile(activeFile).toString()
+                            path != null -> Uri.fromFile(File(path)).toString()
+                            currentTask?.status == TaskState.COMPLETED.name && currentTask.savePath != null -> Uri.fromFile(File(currentTask.savePath!!)).toString()
+                            currentTask != null -> vm.container.proxyServer.localUrl(currentTask.id)
+                            else -> ""
+                        }
                         AudioPlaybackService.play(context, url, displayTitle, player?.currentPosition ?: 0L)
                         vm.toast("已开始后台音频播放（通知栏可控制）")
                     }
@@ -903,6 +1009,64 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             confirmButton = { TextButton(onClick = { showOnlineSubtitle = false }) { Text("关闭") } }
         )
     }
+    if (showPlaylist) {
+        AlertDialog(
+            onDismissRequest = { showPlaylist = false },
+            shape = RoundedCornerShape(26.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("选集（共 ${playlist.size} 集）", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+            text = {
+                Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                    playlist.forEachIndexed { index, file ->
+                        val current = index == playlistIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.11f) else Color.Transparent)
+                                .clickable { selectEpisode(index); showPlaylist = false }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (current) Icons.Default.Check else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    file.name,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(Formatters.bytes(file.length()), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Tag(if (current) "播放中" else "第 ${index + 1} 集")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPlaylist = false }) { Text("关闭") } }
+        )
+    }
+}
+
+@Composable
+private fun Tag(text: String) {
+    Text(
+        text,
+        fontSize = 10.sp,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    )
 }
 
 @Composable
