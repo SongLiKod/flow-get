@@ -77,6 +77,7 @@ import com.flowget.app.core.file.FileOpener
 import com.flowget.app.core.task.UsageStats
 import com.flowget.app.core.task.UsageTotals
 import com.flowget.app.feature.common.ConfirmDialog
+import com.flowget.app.feature.common.ExportFileDialog
 import com.flowget.app.feature.common.FlowActionChip
 import com.flowget.app.feature.common.FlowGlassIconButton
 import com.flowget.app.feature.common.FlowTopBar
@@ -112,6 +113,7 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
     var showHeaders by remember { mutableStateOf(false) }
     var expandedMenu by remember { mutableStateOf(false) }
     var priorityMenuFor by remember { mutableStateOf<Int?>(null) }
+    var exportFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(taskId) {
         while (true) {
@@ -149,6 +151,12 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                         DropdownMenuItem(text = { Text("复制链接") }, onClick = {
                             expandedMenu = false
                             t?.let { copyToClipboard(context, it.url); vm.toast("已复制链接") }
+                        })
+                        DropdownMenuItem(text = { Text("导出到外部目录") }, onClick = {
+                            expandedMenu = false
+                            val path = t?.savePath
+                            val f = path?.let { File(it) }
+                            if (f != null && f.exists()) exportFile = f else vm.toast("文件尚未下载完成")
                         })
                         if (t?.type == "BT") {
                             DropdownMenuItem(text = { Text("导出 .torrent") }, onClick = {
@@ -239,6 +247,10 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                     FlowActionChip(text = "分享", icon = Icons.Default.Share, onClick = {
                         val path = t.savePath
                         if (path != null && File(path).exists()) FileOpener.share(context, File(path)) else vm.toast("文件尚未就绪")
+                    })
+                    FlowActionChip(text = "导出", icon = Icons.Default.Share, onClick = {
+                        val path = t.savePath
+                        if (path != null && File(path).exists()) exportFile = File(path) else vm.toast("文件尚未下载完成")
                     })
                     FlowActionChip(text = "重新下载", icon = Icons.Default.Refresh, onClick = { scope.launch { vm.engine.reDownload(taskId) } })
                 }
@@ -470,6 +482,13 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
                 }) { Text("保存并重试") }
             },
             dismissButton = { TextButton(onClick = { showHeaders = false }) { Text("取消") } }
+        )
+    }
+    exportFile?.let { file ->
+        ExportFileDialog(
+            file = file,
+            onDismiss = { exportFile = null },
+            onExported = { msg -> vm.toast(msg) }
         )
     }
 }

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Image
@@ -120,6 +121,7 @@ import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.task.ClipboardHelper
 import com.flowget.app.feature.common.ConfirmDialog
 import com.flowget.app.feature.common.EmptyState
+import com.flowget.app.feature.common.ExportFileDialog
 import com.flowget.app.feature.common.FlowActionChip
 import com.flowget.app.feature.common.FlowGlassIconButton
 import com.flowget.app.feature.common.FlowGradientButton
@@ -166,6 +168,7 @@ fun HomeScreen(
     var moveTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
     var speedTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
     var tagTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
+    var exportFile by remember { mutableStateOf<java.io.File?>(null) }
     var clipboardPrompt by remember { mutableStateOf<String?>(null) }
     var lastClipboard by remember { mutableStateOf("") }
     var sortDesc by remember { mutableStateOf(true) }
@@ -341,6 +344,11 @@ fun HomeScreen(
                             onPause = { scope.launch { vm.engine.pause(task.id) } },
                             onResume = { scope.launch { vm.engine.resume(task.id) } },
                             onRetry = { scope.launch { vm.engine.retry(task.id) } },
+                            onExport = {
+                                val path = task.savePath
+                                val f = path?.let { java.io.File(it) }
+                                if (f != null && f.exists()) exportFile = f else vm.toast("文件尚未下载完成")
+                            },
                             onMore = { actionTarget = task }
                         )
                     }
@@ -359,6 +367,11 @@ fun HomeScreen(
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     TaskMenuAction("查看详情") { actionTarget = null; onOpenTask(target.id) }
                     if (target.savePath != null) TaskMenuAction("播放/打开") { actionTarget = null; onOpenPlayer(target.id) }
+                    if (target.savePath != null) TaskMenuAction("导出到外部目录") {
+                        val f = java.io.File(target.savePath!!)
+                        actionTarget = null
+                        if (f.exists()) exportFile = f else vm.toast("文件不存在，无法导出")
+                    }
                     TaskMenuAction("重命名") { renameTarget = target; actionTarget = null }
                     TaskMenuAction("移动存储目录") { moveTarget = target; actionTarget = null }
                     TaskMenuAction("复制下载链接") {
@@ -503,6 +516,13 @@ fun HomeScreen(
             onDismiss = { showImportDialog = false }
         )
     }
+    exportFile?.let { file ->
+        ExportFileDialog(
+            file = file,
+            onDismiss = { exportFile = null },
+            onExported = { msg -> vm.toast(msg) }
+        )
+    }
 }
 
 @Composable
@@ -536,6 +556,7 @@ private fun TaskCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
+    onExport: () -> Unit,
     onMore: () -> Unit
 ) {
     val statusColor = when (task.status) {
@@ -675,6 +696,9 @@ private fun TaskCard(
                         }
                         "COMPLETED" -> {
                             FlowActionChip(text = "播放/打开", icon = Icons.Default.PlayArrow, primary = true, onClick = onPlay)
+                            if (task.savePath != null) {
+                                FlowActionChip(text = "导出", icon = Icons.Default.Share, onClick = onExport)
+                            }
                         }
                     }
                     if ((task.status == "DOWNLOADING" || task.status == "PAUSED") && (task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true || task.type == "BT")) {

@@ -102,6 +102,7 @@ import com.flowget.app.data.db.MediaItemEntity
 import com.flowget.app.data.db.VaultEntryEntity
 import com.flowget.app.feature.common.ConfirmDialog
 import com.flowget.app.feature.common.EmptyState
+import com.flowget.app.feature.common.ExportFileDialog
 import com.flowget.app.feature.common.InfoBanner
 import com.flowget.app.feature.common.IosLargeTitle
 import com.flowget.app.feature.common.InputDialog
@@ -125,6 +126,7 @@ private val LIB_TABS = listOf("媒体库", "文件", "私密空间")
 @Composable
 fun LibraryScreen(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit) {
     var tab by remember { mutableStateOf(0) }
+    var exportFile by remember { mutableStateOf<File?>(null) }
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
@@ -142,16 +144,23 @@ fun LibraryScreen(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit)
                 LIB_TABS.forEachIndexed { i, label -> SelectChip(label, tab == i) { tab = i } }
             }
             when (tab) {
-                0 -> MediaLibraryTab(vm, onOpenPlayerPath)
-                1 -> FilesTab(vm, onOpenPlayerPath)
+                0 -> MediaLibraryTab(vm, onOpenPlayerPath) { exportFile = it }
+                1 -> FilesTab(vm, onOpenPlayerPath) { exportFile = it }
                 2 -> VaultTab(vm, onOpenPlayerPath)
             }
         }
     }
+    exportFile?.let { file ->
+        ExportFileDialog(
+            file = file,
+            onDismiss = { exportFile = null },
+            onExported = { msg -> vm.toast(msg) }
+        )
+    }
 }
 
 @Composable
-private fun MediaLibraryTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit) {
+private fun MediaLibraryTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit, onExport: (File) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val items by vm.mediaItems.collectAsState()
@@ -177,7 +186,7 @@ private fun MediaLibraryTab(vm: MainViewModel, onOpenPlayerPath: (String, String
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filtered, key = { it.id }) { m ->
-                    MediaCard(vm, m, onOpenPlayerPath)
+                    MediaCard(vm, m, onOpenPlayerPath, onExport)
                 }
                 item { Spacer(Modifier.height(72.dp)) }
             }
@@ -186,7 +195,7 @@ private fun MediaLibraryTab(vm: MainViewModel, onOpenPlayerPath: (String, String
 }
 
 @Composable
-private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath: (String, String) -> Unit) {
+private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath: (String, String) -> Unit, onExport: (File) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
@@ -256,6 +265,10 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
                         if (item.kind == "VIDEO" || item.kind == "AUDIO") onOpenPlayerPath(item.path, item.title) else FileOpener.open(context, file, item.mimeType.ifBlank { null })
                     })
                     DropdownMenuItem(text = { Text("打开所在目录") }, onClick = { menu = false; vm.toast("文件路径：${item.path}") })
+                    DropdownMenuItem(text = { Text("导出到外部目录") }, onClick = {
+                        menu = false
+                        if (file.exists()) onExport(file) else vm.toast("文件不存在，无法导出")
+                    })
                     DropdownMenuItem(text = { Text("分享文件") }, onClick = { menu = false; if (!FileOpener.share(context, file)) vm.toast("分享失败") })
                     DropdownMenuItem(text = { Text(if (item.favorite) "取消收藏" else "收藏") }, onClick = { menu = false; scope.launch { vm.db.mediaDao().setFavorite(item.id, !item.favorite) } })
                     DropdownMenuItem(text = { Text("清除此播放记录") }, onClick = { menu = false; scope.launch { vm.container.playbackHistory.savePosition(item.id, 0); vm.toast("已清除续播位置") } })
@@ -277,7 +290,7 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
 }
 
 @Composable
-private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit) {
+private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Unit, onExport: (File) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val defaultDir = remember { vm.container.storage.defaultDir() }
@@ -447,6 +460,7 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     FileMenuAction("打开") { menuTarget = null; if (f.isDirectory) currentDir = f else FileOpener.open(context, f) }
+                    FileMenuAction("导出到外部目录") { menuTarget = null; onExport(f) }
                     if (f.isFile) {
                         FileMenuAction("分享") { menuTarget = null; FileOpener.share(context, f) }
                         FileMenuAction("计算哈希 / 校验") { hashTarget = f; menuTarget = null }
