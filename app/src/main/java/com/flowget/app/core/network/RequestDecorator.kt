@@ -24,6 +24,10 @@ object RequestDecorator {
         headers.forEach { (k, v) ->
             if (k.isNotBlank() && v.isNotBlank()) builder.header(k, v)
         }
+        // 下载/探测请求必须按原始字节读取，避免 OkHttp 透明 gzip 破坏 Range 与总长度
+        if (headers.keys.none { it.equals("Accept-Encoding", true) }) {
+            builder.header("Accept-Encoding", "identity")
+        }
         return builder
     }
 

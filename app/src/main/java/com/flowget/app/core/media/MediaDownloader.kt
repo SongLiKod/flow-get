@@ -49,7 +49,7 @@ class MediaDownloader(
     private val settingsRepo: SettingsRepository,
     private val limiter: BandwidthLimiter
 ) : MediaTaskHandler {
-    private val client: OkHttpClient = HttpClientFactory.forDownload()
+    private val client: OkHttpClient get() = HttpClientFactory.forDownload()
     private val stopRequests = ConcurrentHashMap.newKeySet<String>()
 
     override suspend fun requestStop(taskId: String) {
@@ -77,9 +77,9 @@ class MediaDownloader(
         }
     }
 
-    private suspend fun fetchText(url: String, headers: Map<String, String>, referer: String?): String = withContext(Dispatchers.IO) {
+    private suspend fun fetchText(url: String, headers: Map<String, String>, referer: String?, cookie: String? = null): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).get()
-        RequestDecorator.decorate(builder, url, headers, referer)
+        RequestDecorator.decorate(builder, url, headers, referer, cookie)
         client.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} ($url)")
             resp.body?.string() ?: throw IllegalStateException("空响应")
@@ -96,6 +96,7 @@ class MediaDownloader(
     ): FlowResult<String> {
         val headers = HeadersJson.decode(task.headersJson)
         val referer = task.referer ?: task.url
+        val cookie = task.cookie
         val info = fetchJsonSourceInfo(task)
         val tempDir = File(storage.taskTempDir(task.id), "media").apply { mkdirs() }
         val wantedVariant = info.optString("variantUrl", "")
@@ -103,19 +104,23 @@ class MediaDownloader(
         val wantedSubtitle = info.optString("subtitleUrl", "")
         val audioOnly = info.optBoolean("audioOnly", false) || task.name.endsWith(".m4a", true) || task.name.endsWith(".mp3", true)
 
-        val firstText = fetchText(task.url, headers, referer)
+        val firstText = fetchText(task.url, headers, referer, cookie)
         val firstParsed = HlsParser.parse(firstText, task.url)
         if (firstParsed is FlowResult.Failure) return FlowResult.Failure(firstParsed.code, firstParsed.detail)
         var playlist = (firstParsed as FlowResult.Success).data
         var variantBandwidth = 0L
+        var selectedVariantUrl: String? = wantedVariant.takeIf { it.isNotBlank() }
         var audioUrl: String? = wantedAudio.takeIf { it.isNotBlank() }
         var subtitleUrl: String? = wantedSubtitle.takeIf { it.isNotBlank() }
+
+        if (playlist.drmProtected) return FlowResult.Failure(ErrorCode.BRW_PROTECTED, "检测到 DRM 加密（${playlist.encryption}），不提供破解下载")
 
         if (playlist.isMaster) {
             val variant = playlist.variants.firstOrNull { wantedVariant.isNotBlank() && it.url == wantedVariant }
                 ?: playlist.variants.maxByOrNull { it.bandwidth }
                 ?: return FlowResult.Failure(ErrorCode.BRW_HLS, "主清单无可用变体")
             variantBandwidth = variant.bandwidth
+            selectedVariantUrl = variant.url
             if (audioUrl.isNullOrBlank()) {
                 audioUrl = playlist.audioTracks.firstOrNull { it.group == variant.audioGroup && it.isDefault }?.url
                     ?: playlist.audioTracks.firstOrNull { it.group == variant.audioGroup }?.url
@@ -123,7 +128,49 @@ class MediaDownloader(
             if (subtitleUrl.isNullOrBlank()) {
                 subtitleUrl = playlist.subtitles.firstOrNull { it.group == variant.subtitleGroup }?.url ?: playlist.subtitles.firstOrNull()?.url
             }
-            val mediaText = fetchText(variant.url, headers, referer)
+            val videoSourceUrl = variant.url
+            if (!(audioOnly && !audioUrl.isNullOrBlank())) {
+                val mediaText = fetchText(videoSourceUrl, headers, referer, cookie)
+                val mediaParsed = HlsParser.parse(mediaText, videoSourceUrl)
+                if (mediaParsed is FlowResult.Failure) return FlowResult.Failure(mediaParsed.code, mediaParsed.detail)
+                playlist = (mediaParsed as FlowResult.Success).data
+                if (playlist.isMaster) return FlowResult.Failure(ErrorCode.BRW_HLS, "变体清单格式异常")
+            }
+        }
+        if (playlist.drmProtected) return FlowResult.Failure(ErrorCode.BRW_PROTECTED, "检测到 DRM 加密（${playlist.encryption}），不提供破解下载")
+
+        val settings = settingsRepo.snapshot()
+        val baseName = cleanBaseName(task.name)
+        val finalDir = storage.resolveDir(task.dir, if (audioOnly) "audio/mp4" else "video/mp4", settings.saveByType)
+
+        // 纯音频且存在独立音轨：直接下载音轨，避免下载整段视频或无音轨视频
+        if (audioOnly && !audioUrl.isNullOrBlank()) {
+            val audioPlaylist = try {
+                val ap = HlsParser.parse(fetchText(audioUrl, headers, referer, cookie), audioUrl)
+                (ap as? FlowResult.Success)?.data?.takeIf { !it.isMaster && !it.drmProtected }
+            } catch (t: Throwable) { FLog.w("MEDIA", "audio playlist failed: ${t.message}"); null }
+            if (audioPlaylist != null) {
+                val af = tempDir.resolve("audio.stream")
+                val ar = downloadHlsMediaPlaylist(task, audioPlaylist, af, headers, referer, cookie, onProgress, isCancelled, live = !audioPlaylist.ended, bandwidth = 0, selectedVariantUrl = audioUrl)
+                if (ar is FlowResult.Failure) return ar
+                val finalFile = exportAudio(af, finalDir, baseName)
+                if (!subtitleUrl.isNullOrBlank()) {
+                    try {
+                        val subText = fetchSubtitleContent(subtitleUrl!!, headers, referer, cookie)
+                        if (subText.isNotBlank()) SubtitleHandler.saveSubtitle(subText, finalFile, "subtitle")
+                    } catch (t: Throwable) { FLog.w("MEDIA", "subtitle failed: ${t.message}") }
+                }
+                try { tempDir.deleteRecursively() } catch (_: Throwable) { }
+                onProgress(finalFile.length(), finalFile.length())
+                return FlowResult.Success(finalFile.absolutePath)
+            }
+        }
+
+        // 若首层是主清单但未在此前下载媒体清单，取所选变体
+        if (playlist.isMaster) {
+            val variant = playlist.variants.firstOrNull { it.url == selectedVariantUrl } ?: playlist.variants.maxByOrNull { it.bandwidth }
+                ?: return FlowResult.Failure(ErrorCode.BRW_HLS, "主清单无可用变体")
+            val mediaText = fetchText(variant.url, headers, referer, cookie)
             val mediaParsed = HlsParser.parse(mediaText, variant.url)
             if (mediaParsed is FlowResult.Failure) return FlowResult.Failure(mediaParsed.code, mediaParsed.detail)
             playlist = (mediaParsed as FlowResult.Success).data
@@ -132,44 +179,33 @@ class MediaDownloader(
         if (playlist.drmProtected) return FlowResult.Failure(ErrorCode.BRW_PROTECTED, "检测到 DRM 加密（${playlist.encryption}），不提供破解下载")
 
         val live = !playlist.ended
-        val downloadResult = downloadHlsMediaPlaylist(task, playlist, tempDir.resolve("video.stream"), headers, referer, onProgress, isCancelled, live, variantBandwidth)
+        val downloadResult = downloadHlsMediaPlaylist(
+            task, playlist, tempDir.resolve("video.stream"), headers, referer, cookie,
+            onProgress, isCancelled, live, variantBandwidth, selectedVariantUrl
+        ) // selectedVariantUrl 用于直播刷新时继续拉取同一清晰度
         if (downloadResult is FlowResult.Failure) return downloadResult
-        val videoBytes = (downloadResult as FlowResult.Success).data
         val videoFile = tempDir.resolve("video.stream")
-        if (videoFile.exists() && videoFile.length() > 0) videoBytes
 
         var audioFile: File? = null
         if (!audioUrl.isNullOrBlank() && !audioOnly) {
             try {
-                val audioText = fetchText(audioUrl, headers, referer)
+                val audioText = fetchText(audioUrl, headers, referer, cookie)
                 val ap = HlsParser.parse(audioText, audioUrl)
                 if (ap is FlowResult.Success && !ap.data.isMaster) {
                     val af = tempDir.resolve("audio.stream")
-                    val ar = downloadHlsMediaPlaylist(task, ap.data, af, headers, referer, { _, _ -> }, isCancelled, live = !ap.data.ended, bandwidth = 0)
+                    val ar = downloadHlsMediaPlaylist(task, ap.data, af, headers, referer, cookie, { _, _ -> }, isCancelled, live = !ap.data.ended, bandwidth = 0, selectedVariantUrl = audioUrl)
                     if (ar is FlowResult.Success && af.exists() && af.length() > 0) audioFile = af
                 }
             } catch (t: Throwable) { FLog.w("MEDIA", "audio rendition failed: ${t.message}") }
         }
 
-        val settings = settingsRepo.snapshot()
-        val finalDir = storage.resolveDir(task.dir, if (audioOnly) "audio/mp4" else "video/mp4", settings.saveByType)
-        val baseName = cleanBaseName(task.name)
         var finalFile: File
         if (audioOnly) {
-            val out = storage.uniqueFile(finalDir, "$baseName.m4a")
-            val extracted = AudioExtractor.extract(videoFile, out)
-            if (!extracted) {
-                val raw = storage.uniqueFile(finalDir, "$baseName.ts")
-                if (!videoFile.renameTo(raw)) videoFile.copyTo(raw, overwrite = true)
-                finalFile = raw
-            } else finalFile = out
+            finalFile = exportAudio(videoFile, finalDir, baseName)
         } else if (audioFile != null) {
             val out = storage.uniqueFile(finalDir, "$baseName.mp4")
             val muxed = Muxer.mux(videoFile, audioFile, out)
-            if (muxed) finalFile = out else {
-                val fallback = moveAsOutput(videoFile, finalDir, baseName)
-                finalFile = fallback
-            }
+            if (muxed) finalFile = out else finalFile = moveAsOutput(videoFile, finalDir, baseName)
         } else {
             finalFile = moveAsOutput(videoFile, finalDir, baseName)
         }
@@ -177,7 +213,7 @@ class MediaDownloader(
         // 字幕
         if (!subtitleUrl.isNullOrBlank()) {
             try {
-                val subText = fetchSubtitleContent(subtitleUrl, headers, referer)
+                val subText = fetchSubtitleContent(subtitleUrl!!, headers, referer, cookie)
                 if (subText.isNotBlank()) SubtitleHandler.saveSubtitle(subText, finalFile, "subtitle")
             } catch (t: Throwable) { FLog.w("MEDIA", "subtitle failed: ${t.message}") }
         }
@@ -186,9 +222,27 @@ class MediaDownloader(
         return FlowResult.Success(finalFile.absolutePath)
     }
 
+    private fun exportAudio(input: File, finalDir: File, baseName: String): File {
+        val out = storage.uniqueFile(finalDir, "$baseName.m4a")
+        val extracted = AudioExtractor.extract(input, out)
+        if (extracted) return out
+        val isTs = TsMerger.isTransportStream(input)
+        val isAdts = try {
+            input.inputStream().use { ins ->
+                val b0 = ins.read(); val b1 = ins.read()
+                b0 == 0xFF && b1 >= 0 && (b1 and 0xF0) == 0xF0
+            }
+        } catch (_: Throwable) { false }
+        val ext = when { isTs -> "ts"; isAdts -> "aac"; else -> "m4a" }
+        val raw = storage.uniqueFile(finalDir, "$baseName.$ext")
+        if (!input.renameTo(raw)) input.copyTo(raw, overwrite = true)
+        return raw
+    }
+
     private suspend fun downloadHlsMediaPlaylist(
         task: TaskEntity, playlist: HlsPlaylist, outFile: File, headers: Map<String, String>, referer: String,
-        onProgress: suspend (Long, Long) -> Unit, isCancelled: () -> Boolean, live: Boolean, bandwidth: Long
+        cookie: String?, onProgress: suspend (Long, Long) -> Unit, isCancelled: () -> Boolean, live: Boolean,
+        bandwidth: Long, selectedVariantUrl: String? = null
     ): FlowResult<Unit> {
         val segDir = File(outFile.parentFile, outFile.name + "_segments").apply { mkdirs() }
         val downloadedUrls = mutableSetOf<String>()
@@ -196,51 +250,53 @@ class MediaDownloader(
         val keyCache = ConcurrentHashMap<String, ByteArray>()
         val bytesDownloaded = AtomicLong(0)
         val totalEstimate = if (playlist.totalDuration > 0) ((bandwidth.takeIf { it > 0 } ?: 2_000_000L) / 8.0 * playlist.totalDuration).toLong() else -1L
-        var seqIndex = 0
+        var nextFileOrder = 0
         val liveLimitSec = settingsRepo.snapshot().recordDurationLimitSec.coerceAtLeast(10)
         val liveStart = System.currentTimeMillis()
         var currentPlaylist = playlist
-        var initWritten = false
         val initMap = playlist.initMapUri
         val initFile = File(segDir, "init.bin")
 
         suspend fun processSegments(segments: List<HlsSegment>) {
-            val pending = segments.filter { it.uri !in downloadedUrls }
+            val pending = segments.filter { it.uri !in downloadedUrls }.distinctBy { it.uri }
+            if (pending.isEmpty()) return
+            val baseOrder = nextFileOrder
+            nextFileOrder += pending.size
             val semaphore = Semaphore(4)
             val results = coroutineScope {
-                pending.map { seg ->
+                pending.mapIndexed { idx, seg ->
+                    val order = baseOrder + idx
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val dest = File(segDir, String.format("seg_%06d.bin", seqIndex + seg.index))
-                            val raw = downloadBytesWithRetry(seg.uri, headers, referer, isCancelled)
+                            val dest = File(segDir, String.format("seg_%09d.bin", order))
+                            val raw = downloadBytesWithRetry(seg.uri, headers, referer, cookie, isCancelled)
                                 ?: throw IllegalStateException("分片下载失败: ${seg.uri}")
                             val data = if (seg.key?.method == "AES-128") {
                                 val keyBytes = keyCache.getOrPut(seg.key.uri) {
-                                    val kb = downloadRawBytes(seg.key.uri, headers, referer)
+                                    val kb = downloadRawBytes(seg.key.uri, headers, referer, cookie)
                                     if (kb.size != 16) throw IllegalStateException("AES-128 密钥长度异常")
                                     kb
                                 }
                                 decryptAes128(raw, keyBytes, seg.key.ivHex, seg.index.toLong())
                             } else raw
                             dest.writeBytes(data)
-                            if (seg.mapUri != null && !initWritten) {
-                                val mapData = downloadRawBytes(seg.mapUri, headers, referer)
-                                initFile.writeBytes(mapData)
-                            }
                             downloadedUrls.add(seg.uri)
                             bytesDownloaded.addAndGet(data.size.toLong())
-                            onProgress(bytesDownloaded.get(), if (totalEstimate > 0) maxOf(totalEstimate, bytesDownloaded.get()) else if (live) -1L else bytesDownloaded.get())
-                            seg.index to dest
+                            onProgress(
+                                bytesDownloaded.get(),
+                                if (totalEstimate > 0) maxOf(totalEstimate, bytesDownloaded.get())
+                                else if (live) -1L else bytesDownloaded.get()
+                            )
+                            order to dest
                         }
                     }
                 }.awaitAll()
             }
             results.sortedBy { it.first }.forEach { segmentFiles.add(it.second) }
-            seqIndex = maxOf(seqIndex, segments.size)
         }
 
         try {
-            downloadSingleMapIfNeeded(initMap, initFile, headers, referer)
+            downloadSingleMapIfNeeded(initMap, initFile, headers, referer, cookie)
             processSegments(currentPlaylist.segments)
             if (live) {
                 while (currentCoroutineContext().isActive && !stopRequests.contains(task.id) && !isCancelled()) {
@@ -253,13 +309,18 @@ class MediaDownloader(
                     }
                     if (stopRequests.contains(task.id) || isCancelled()) break
                     try {
-                        val text = fetchText(task.url, headers, referer)
-                        val p = HlsParser.parse(text, task.url)
+                        val refreshUrl = selectedVariantUrl ?: task.url
+                        val text = fetchText(refreshUrl, headers, referer, cookie)
+                        val p = HlsParser.parse(text, refreshUrl)
                         if (p is FlowResult.Success) {
                             var pl = p.data
                             if (pl.isMaster) {
-                                val v = pl.variants.firstOrNull { it.url == task.url } ?: pl.variants.maxByOrNull { it.bandwidth }
-                                if (v != null) { val t2 = fetchText(v.url, headers, referer); val p2 = HlsParser.parse(t2, v.url); if (p2 is FlowResult.Success) pl = p2.data }
+                                val v = pl.variants.firstOrNull { it.url == selectedVariantUrl } ?: pl.variants.maxByOrNull { it.bandwidth }
+                                if (v != null) {
+                                    val t2 = fetchText(v.url, headers, referer, cookie)
+                                    val p2 = HlsParser.parse(t2, v.url)
+                                    if (p2 is FlowResult.Success) pl = p2.data
+                                }
                             }
                             if (!pl.isMaster) {
                                 currentPlaylist = pl
@@ -285,10 +346,10 @@ class MediaDownloader(
         }
     }
 
-    private suspend fun downloadSingleMapIfNeeded(initMap: String?, initFile: File, headers: Map<String, String>, referer: String) {
+    private suspend fun downloadSingleMapIfNeeded(initMap: String?, initFile: File, headers: Map<String, String>, referer: String, cookie: String?) {
         if (!initMap.isNullOrBlank()) {
             try {
-                val data = downloadRawBytes(initMap, headers, referer)
+                val data = downloadRawBytes(initMap, headers, referer, cookie)
                 initFile.writeBytes(data)
             } catch (_: Throwable) { }
         }
@@ -302,8 +363,9 @@ class MediaDownloader(
     ): FlowResult<String> {
         val headers = HeadersJson.decode(task.headersJson)
         val referer = task.referer ?: task.url
+        val cookie = task.cookie
         val info = fetchJsonSourceInfo(task)
-        val xml = fetchText(task.url, headers, referer)
+        val xml = fetchText(task.url, headers, referer, cookie)
         val parsed = DashParser.parse(xml, task.url)
         if (parsed is FlowResult.Failure) return FlowResult.Failure(parsed.code, parsed.detail)
         val manifest = (parsed as FlowResult.Success).data
@@ -339,7 +401,7 @@ class MediaDownloader(
             val parts = mutableListOf<File>()
             var idx = 0
             if (!track.initUrl.isNullOrBlank()) {
-                val data = downloadBytesWithRetry(track.initUrl, headers, referer, isCancelled) ?: throw IllegalStateException("初始化分片失败")
+                val data = downloadBytesWithRetry(track.initUrl, headers, referer, cookie, isCancelled) ?: throw IllegalStateException("初始化分片失败")
                 val f = File(tracker, String.format("init_%06d.bin", idx++))
                 f.writeBytes(data); parts.add(f); progress(data.size.toLong())
             }
@@ -349,7 +411,7 @@ class MediaDownloader(
                 track.segmentUrls.mapIndexed { index, url ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val data = downloadBytesWithRetry(url, headers, referer, isCancelled) ?: throw IllegalStateException("分片下载失败 ($index)")
+                            val data = downloadBytesWithRetry(url, headers, referer, cookie, isCancelled) ?: throw IllegalStateException("分片下载失败 ($index)")
                             val f = File(tracker, String.format("seg_%06d.bin", index))
                             f.writeBytes(data)
                             progress(data.size.toLong())
@@ -400,10 +462,10 @@ class MediaDownloader(
             try {
                 val text = if (subtitleTrack.segmentUrls.size == 1) {
                     val u = subtitleTrack.segmentUrls.first()
-                    if (u.endsWith(".vtt", true) || u.endsWith(".srt", true)) fetchText(u, headers, referer) else ""
+                    if (u.endsWith(".vtt", true) || u.endsWith(".srt", true)) fetchText(u, headers, referer, cookie) else ""
                 } else {
                     val sb = StringBuilder()
-                    subtitleTrack.segmentUrls.forEach { u -> sb.append(fetchText(u, headers, referer)).append("\n") }
+                    subtitleTrack.segmentUrls.forEach { u -> sb.append(fetchText(u, headers, referer, cookie)).append("\n") }
                     sb.toString()
                 }
                 if (text.isNotBlank()) SubtitleHandler.saveSubtitle(text, finalFile, "subtitle")
@@ -414,12 +476,12 @@ class MediaDownloader(
         return FlowResult.Success(finalFile.absolutePath)
     }
 
-    private suspend fun downloadBytesWithRetry(url: String, headers: Map<String, String>, referer: String, isCancelled: () -> Boolean): ByteArray? {
+    private suspend fun downloadBytesWithRetry(url: String, headers: Map<String, String>, referer: String, cookie: String?, isCancelled: () -> Boolean): ByteArray? {
         val policy = RetryPolicy(maxRetries = 4, baseDelayMs = 800)
         for (attempt in 0..4) {
             if (isCancelled()) return null
             try {
-                return downloadRawBytes(url, headers, referer)
+                return downloadRawBytes(url, headers, referer, cookie)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
                 if (attempt >= 4) return null
@@ -429,10 +491,10 @@ class MediaDownloader(
         return null
     }
 
-    private suspend fun downloadRawBytes(url: String, headers: Map<String, String>, referer: String): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun downloadRawBytes(url: String, headers: Map<String, String>, referer: String, cookie: String? = null): ByteArray = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         val builder = Request.Builder().url(url).get()
-        RequestDecorator.decorate(builder, url, headers, referer)
+        RequestDecorator.decorate(builder, url, headers, referer, cookie)
         client.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body?.bytes() ?: throw IllegalStateException("空响应")
@@ -441,15 +503,15 @@ class MediaDownloader(
         }
     }
 
-    private suspend fun fetchSubtitleContent(url: String, headers: Map<String, String>, referer: String): String {
-        val text = fetchText(url, headers, referer)
+    private suspend fun fetchSubtitleContent(url: String, headers: Map<String, String>, referer: String, cookie: String? = null): String {
+        val text = fetchText(url, headers, referer, cookie)
         if (text.trimStart().startsWith("#EXTM3U")) {
             val parsed = HlsParser.parse(text, url)
             if (parsed is FlowResult.Success && !parsed.data.isMaster) {
                 val sb = StringBuilder("WEBVTT\n\n")
                 parsed.data.segments.forEachIndexed { idx, seg ->
                     try {
-                        val part = fetchText(seg.uri, headers, referer)
+                        val part = fetchText(seg.uri, headers, referer, cookie)
                         sb.append(part.replace("WEBVTT", "").trim()).append("\n\n")
                     } catch (_: Throwable) { }
                 }

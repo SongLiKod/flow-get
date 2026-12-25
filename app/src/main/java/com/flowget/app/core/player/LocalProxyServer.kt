@@ -72,33 +72,46 @@ class LocalProxyServer(
     private var serverSocket: ServerSocket? = null
     private var port: Int = 0
 
+    @Synchronized
     fun start() {
-        if (!running.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                val socket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
-                serverSocket = socket
-                port = socket.localPort
-                FLog.i("PROXY", "local proxy started on 127.0.0.1:$port")
+        if (running.get() && serverSocket?.isClosed == false) return
+        try {
+            // 同步绑定端口，确保 localUrl() 第一次调用就能拿到有效端口
+            val socket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            serverSocket = socket
+            port = socket.localPort
+            running.set(true)
+            FLog.i("PROXY", "local proxy started on 127.0.0.1:$port")
+            scope.launch {
                 while (running.get() && !socket.isClosed) {
                     val client = try { socket.accept() } catch (_: Throwable) { break }
                     launch { handleClient(client) }
                 }
-            } catch (t: Throwable) { FLog.e("PROXY", "proxy failed: ${t.message}") }
+            }
+        } catch (t: Throwable) {
+            running.set(false)
+            FLog.e("PROXY", "proxy failed: ${t.message}")
         }
     }
 
     override fun localUrl(taskId: String): String {
-        if (!running.get()) start()
-        return "http://127.0.0.1:$port/task/$taskId?t=$token"
+        if (!running.get() || serverSocket?.isClosed != false) start()
+        return if (port > 0) "http://127.0.0.1:$port/task/$taskId?t=$token" else ""
     }
 
     override suspend fun playableEnd(taskId: String): Long {
         val task = db.taskDao().getById(taskId) ?: return 0
-        if (task.status == TaskState.COMPLETED.name) return task.savePath?.let { File(it).length() } ?: task.size.coerceAtLeast(0)
+        if (task.status == TaskState.COMPLETED.name) {
+            val f = task.savePath?.let { File(it) }
+            return if (f != null && f.isFile) f.length() else task.size.coerceAtLeast(0)
+        }
         if (task.typeEnum() == TaskType.BT) {
-            val progress = if (task.size > 0) task.doneBytes.toDouble() / task.size else 0.0
-            return (resolveBtFile(task)?.length()?.let { minOf(it, (task.size * progress).toLong()) } ?: 0L)
+            val info = resolveBtFileInfo(task) ?: return 0
+            val fromEntity = info.entity?.doneBytes ?: 0L
+            if (fromEntity > 0) return fromEntity.coerceIn(0L, info.size)
+            val total = task.size.coerceAtLeast(1)
+            val ratio = task.doneBytes.toDouble() / total
+            return (info.size * ratio).toLong().coerceIn(0L, info.size)
         }
         val rtEnd = engine.playableEnd(taskId)
         if (rtEnd > 0) return rtEnd
@@ -121,36 +134,52 @@ class LocalProxyServer(
     private suspend fun resolveSource(taskId: String): ResolvedSource? {
         val task = db.taskDao().getById(taskId) ?: return null
         if (task.status == TaskState.COMPLETED.name) {
+            if (task.typeEnum() == TaskType.BT) {
+                val info = resolveBtFileInfo(task) ?: return null
+                val size = info.size.coerceAtLeast(info.file.length()).coerceAtLeast(1)
+                return ResolvedSource(info.file, size, size, task.mimeType ?: guessVideoMime(info.file.name), true)
+            }
             val path = task.savePath ?: return null
             val f = File(path)
-            if (!f.exists()) return null
+            if (!f.exists() || !f.isFile) return null
             return ResolvedSource(f, f.length(), f.length(), task.mimeType ?: "video/mp4", true)
         }
         if (task.typeEnum() == TaskType.BT) {
-            val f = resolveBtFile(task) ?: return null
-            val total = task.size.coerceAtLeast(f.length())
-            val end = playableEnd(taskId)
+            val info = resolveBtFileInfo(task) ?: return null
+            val f = info.file
+            val total = info.size.coerceAtLeast(1)
+            val end = playableEnd(taskId).coerceIn(0L, total)
             return ResolvedSource(f, total, end, task.mimeType ?: guessVideoMime(f.name), end >= total && total > 0)
         }
         val part = File(engine.storageGateway().taskTempDir(taskId), "data.part")
         if (!part.exists()) return null
-        val total = task.size.coerceAtLeast(part.length())
-        val end = playableEnd(taskId)
+        val total = if (task.size > 0) task.size else part.length().coerceAtLeast(1)
+        val end = playableEnd(taskId).coerceIn(0L, total)
         return ResolvedSource(part, total, end, task.mimeType ?: "video/mp4", false)
     }
 
-    private fun resolveBtFile(task: com.flowget.app.data.db.TaskEntity): File? {
+    private data class BtFileInfo(val file: File, val entity: com.flowget.app.data.db.BtFileEntity?, val size: Long)
+
+    private suspend fun resolveBtFileInfo(task: com.flowget.app.data.db.TaskEntity): BtFileInfo? {
         val dir = engine.storageGateway().resolveDir(task.dir, null, false)
-        val files = kotlinx.coroutines.runBlocking { db.btDao().getFiles(task.id) }
+        val files = db.btDao().getFiles(task.id)
         val selected = files.filter { it.selected }.sortedByDescending { it.size }
-        val rel = selected.firstOrNull()?.path ?: task.name
+        val entity = selected.firstOrNull()
+        val rel = entity?.path ?: task.name
         val direct = File(dir, rel)
-        if (direct.exists()) return direct
+        if (direct.exists() && direct.isFile) {
+            return BtFileInfo(direct, entity, entity?.size?.takeIf { it > 0 } ?: direct.length())
+        }
         val byName = File(dir, task.name)
         if (byName.isDirectory) {
-            byName.walkTopDown().filter { it.isFile && it.length() > 0 }.maxByOrNull { it.length() }?.let { return it }
+            val biggest = byName.walkTopDown().filter { it.isFile && it.length() > 0 }.maxByOrNull { it.length() }
+            if (biggest != null) {
+                val match = selected.firstOrNull { it.path.endsWith(biggest.name) || biggest.absolutePath.endsWith(it.path) }
+                return BtFileInfo(biggest, match, match?.size?.takeIf { it > 0 } ?: biggest.length())
+            }
         }
-        return if (byName.exists()) byName else direct
+        if (byName.exists() && byName.isFile) return BtFileInfo(byName, entity, entity?.size?.takeIf { it > 0 } ?: byName.length())
+        return null
     }
 
     private fun guessVideoMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
@@ -164,6 +193,7 @@ class LocalProxyServer(
     }
 
     private suspend fun handleClient(socket: Socket) {
+        if (!scope.isActive) return
         try {
             socket.soTimeout = 15_000
             val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
@@ -246,12 +276,6 @@ class LocalProxyServer(
                         val toRead = minOf(buf.size.toLong(), remaining).toInt()
                         val n = try { raf.read(buf, 0, toRead) } catch (_: Throwable) { -1 }
                         if (n <= 0) break
-                        // 动态限制在已下载区间内
-                        if (!src.completed) {
-                            val nowEnd = playableEnd(taskId)
-                            val filePos = raf.filePointer
-                            if (filePos > nowEnd + start) { }
-                        }
                         output.write(buf, 0, n)
                         remaining -= n
                     }

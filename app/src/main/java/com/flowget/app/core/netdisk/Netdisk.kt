@@ -146,7 +146,7 @@ class NetdiskAuthStore(context: Context) {
 
 /** 网盘文件列表与接管：仅在用户授权登录态下读取公开分享；不破解提取码、加密与限流限制。 */
 class NetdiskService(private val authStore: NetdiskAuthStore) {
-    private val client = HttpClientFactory.shared()
+    private val client get() = HttpClientFactory.shared()
 
     suspend fun parseShare(link: NetdiskLink, extractCodeInput: String? = null, cookieOverride: String? = null): NetdiskParseResult = withContext(Dispatchers.IO) {
         val code = extractCodeInput?.takeIf { it.isNotBlank() } ?: link.extractCode

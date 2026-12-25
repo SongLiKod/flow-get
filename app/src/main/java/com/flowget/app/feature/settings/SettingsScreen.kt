@@ -854,6 +854,8 @@ fun SettingsScreen(
         var action by remember { mutableStateOf("LIMIT") }
         var speedKb by remember { mutableStateOf("1024") }
         var allDays by remember { mutableStateOf(true) }
+        // Calendar.DAY_OF_WEEK: 1=周日 ... 7=周六
+        var selectedDays by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
         AlertDialog(
             onDismissRequest = { showScheduleAdd = false },
             shape = RoundedCornerShape(18.dp),
@@ -876,6 +878,15 @@ fun SettingsScreen(
                         Checkbox(checked = allDays, onCheckedChange = { allDays = it })
                         Text("每天执行", fontSize = 13.sp)
                     }
+                    if (!allDays) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(1 to "日", 2 to "一", 3 to "二", 4 to "三", 5 to "四", 6 to "五", 7 to "六").forEach { (d, label) ->
+                                SelectChip(label, d in selectedDays) {
+                                    selectedDays = if (d in selectedDays) selectedDays - d else selectedDays + d
+                                }
+                            }
+                        }
+                    }
                     Text("规则到时段自动调度；可手动覆盖，支持多条时段规则。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
@@ -883,12 +894,14 @@ fun SettingsScreen(
                 Button(onClick = {
                     val s = parseMinute(start); val e = parseMinute(end)
                     if (s < 0 || e < 0) { vm.toast("时间格式应为 HH:mm"); return@Button }
+                    if (!allDays && selectedDays.isEmpty()) { vm.toast("请至少选择一天"); return@Button }
+                    val mask = if (allDays) 0xFE else selectedDays.fold(0) { acc, d -> acc or (1 shl d) }
                     scope.launch {
                         vm.db.statsDao().upsertSchedule(
                             ScheduleRuleEntity(
                                 id = System.currentTimeMillis().toString(), startMinute = s, endMinute = e,
                                 action = action, speedBytes = (speedKb.toLongOrNull() ?: 0) * 1024,
-                                enabled = true, daysMask = if (allDays) 0x7F else 0x7F
+                                enabled = true, daysMask = mask
                             )
                         )
                         schedules = vm.db.statsDao().observeSchedules().first()

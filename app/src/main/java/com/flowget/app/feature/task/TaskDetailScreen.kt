@@ -113,7 +113,8 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
         while (true) {
             samples = vm.engine.speedSamples(taskId).takeLast(60)
             try { usage = UsageStats.totals(vm.db) } catch (_: Throwable) { }
-            if (task?.type == "BT") {
+            val currentTask = try { vm.db.taskDao().getById(taskId) } catch (_: Throwable) { null }
+            if (currentTask?.type == "BT") {
                 try { trackers = vm.container.btEngine.trackers(taskId) } catch (_: Throwable) { }
             }
             delay(1000)
@@ -428,33 +429,39 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
         }, onDismiss = { showTag = false })
     }
     if (showHeaders) {
+        var referer by remember(t?.id) { mutableStateOf(t?.referer ?: "") }
+        var cookie by remember(t?.id) { mutableStateOf(t?.cookie ?: "") }
+        var headers by remember(t?.id) { mutableStateOf(t?.headersJson ?: "") }
         AlertDialog(
             onDismissRequest = { showHeaders = false },
             title = { Text("编辑 Cookie / Referer / 请求头") },
             text = {
-                var referer by remember { mutableStateOf(t?.referer ?: "") }
-                var cookie by remember { mutableStateOf(t?.cookie ?: "") }
-                var headers by remember { mutableStateOf(t?.headersJson ?: "") }
                 Column {
                     OutlinedTextField(value = referer, onValueChange = { referer = it }, label = { Text("Referer") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(value = cookie, onValueChange = { cookie = it }, label = { Text("Cookie") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(value = headers, onValueChange = { headers = it }, label = { Text("Headers JSON（可选）") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = {
-                        scope.launch {
-                            vm.engine.updateTask(taskId) {
-                                it.copy(referer = referer.trim().ifBlank { null }, cookie = cookie.trim().ifBlank { null }, headersJson = headers.trim().ifBlank { null }, updatedAt = System.currentTimeMillis())
-                            }
-                            vm.toast("已保存请求配置，重新下载后生效")
-                            showHeaders = false
-                        }
-                    }) { Text("保存并重试") }
                 }
             },
-            confirmButton = { TextButton(onClick = { scope.launch { vm.engine.retry(taskId) }; showHeaders = false }) { Text("保存并重试") } },
-            dismissButton = { TextButton(onClick = { showHeaders = false }) { Text("关闭") } }
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        vm.engine.updateTask(taskId) {
+                            it.copy(
+                                referer = referer.trim().ifBlank { null },
+                                cookie = cookie.trim().ifBlank { null },
+                                headersJson = headers.trim().ifBlank { null },
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                        vm.engine.retry(taskId)
+                        vm.toast("已保存请求配置并重试")
+                        showHeaders = false
+                    }
+                }) { Text("保存并重试") }
+            },
+            dismissButton = { TextButton(onClick = { showHeaders = false }) { Text("取消") } }
         )
     }
 }

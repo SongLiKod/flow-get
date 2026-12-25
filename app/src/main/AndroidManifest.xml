@@ -23,9 +23,9 @@
     <application
         android:name=".FlowgetApp"
         android:allowBackup="false"
-        android:icon="@drawable/ic_flowget"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_flowget"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Flowget"
         android:usesCleartextTraffic="true"

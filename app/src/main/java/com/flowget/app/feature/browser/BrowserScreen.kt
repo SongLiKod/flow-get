@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -338,6 +339,11 @@ fun BrowserScreen(
     }
 
     fun handleWebDownload(dl: WebDownload) {
+        if (dl.url.startsWith("blob:", true) || dl.url.startsWith("data:", true)) {
+            vm.toast("Blob/Data 媒体无法直接下载，请使用媒体嗅探面板中的录制兜底")
+            showMediaPanel = true
+            return
+        }
         val host = try { Uri.parse(dl.pageUrl.ifBlank { dl.url }).host.orEmpty() } catch (_: Throwable) { "" }
         val rule = currentRules.firstOrNull { it.host.equals(host, true) }?.action ?: "DEFAULT"
         when (rule) {
@@ -725,7 +731,16 @@ fun BrowserScreen(
             onResolve = { candidate ->
                 scope.launch {
                     resolvingCandidate = true
-                    resolvedMedia = resolver.resolve(candidate)
+                    val page = currentTabRef.url
+                    val enriched = candidate.copy(
+                        pageUrl = candidate.pageUrl.ifBlank { page },
+                        headers = candidate.headers + mapOfNotNull(
+                            "Referer" to (candidate.pageUrl.ifBlank { page }).takeIf { it.isNotBlank() },
+                            "Cookie" to CookieManager.getInstance().getCookie(candidate.url),
+                            "User-Agent" to (currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA)
+                        )
+                    )
+                    resolvedMedia = resolver.resolve(enriched)
                     resolvingCandidate = false
                     showMediaPanel = false
                 }
@@ -988,7 +1003,7 @@ private fun MediaPanelDialog(
         }
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("媒体嗅探", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
@@ -1124,7 +1139,10 @@ private fun MediaPickerDialog(vm: MainViewModel, media: ResolvedMedia, pageUrl: 
                 onClick = {
                     val q = selectedQuality ?: return@Button
                     val sourceUrl = media.sourceUrl
-                    val headers = mapOfNotNull("Referer" to pageUrl.takeIf { it.isNotBlank() })
+                    val headers = mapOfNotNull(
+                        "Referer" to pageUrl.takeIf { it.isNotBlank() },
+                        "User-Agent" to (vm.settings.value.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA)
+                    )
                     val cookie = CookieManager.getInstance().getCookie(sourceUrl)
                     val baseName = media.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(70).ifBlank { "media_${System.currentTimeMillis()}" }
                     when (media.type) {

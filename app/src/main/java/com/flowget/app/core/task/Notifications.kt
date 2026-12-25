@@ -79,7 +79,7 @@ class DownloadNotifier(private val context: Context) {
             if (failed > 0) append(" · 失败 $failed")
         }
         val builder = NotificationCompat.Builder(context, NotificationChannels.DOWNLOAD_CHANNEL)
-            .setSmallIcon(R.drawable.ic_flowget)
+            .setSmallIcon(R.drawable.ic_stat_flowget)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(downloading > 0 || queued > 0)
@@ -117,7 +117,7 @@ class DownloadNotifier(private val context: Context) {
             }
             val pending = PendingIntent.getActivity(context, task.id.hashCode(), openIntent, immutable(PendingIntent.FLAG_UPDATE_CURRENT))
             val builder = NotificationCompat.Builder(context, NotificationChannels.RESULT_CHANNEL)
-                .setSmallIcon(R.drawable.ic_flowget)
+                .setSmallIcon(R.drawable.ic_stat_flowget)
                 .setContentTitle("下载完成")
                 .setContentText("${task.name} · ${Formatters.bytes(task.size)}")
                 .setAutoCancel(true)
@@ -140,7 +140,7 @@ class DownloadNotifier(private val context: Context) {
             }
             val pending = PendingIntent.getBroadcast(context, task.id.hashCode() + 3, retry, immutable(PendingIntent.FLAG_UPDATE_CURRENT))
             val builder = NotificationCompat.Builder(context, NotificationChannels.RESULT_CHANNEL)
-                .setSmallIcon(R.drawable.ic_flowget)
+                .setSmallIcon(R.drawable.ic_stat_flowget)
                 .setContentTitle("下载失败：$title")
                 .setContentText("${task.name} · $suggestion")
                 .setAutoCancel(true)

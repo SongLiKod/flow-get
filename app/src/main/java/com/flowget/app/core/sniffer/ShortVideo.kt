@@ -116,7 +116,7 @@ object AdapterRegistry {
 
 /** 短视频链接解析：分享文案提取 URL、短链跳转追踪、平台适配器插件化、失败可降级嗅探/录制。 */
 class ShortVideoParser {
-    private val client = HttpClientFactory.create(connectTimeoutSec = 15, readTimeoutSec = 25)
+    private val client get() = HttpClientFactory.forDownload()
 
     fun extractUrl(shareText: String): String? {
         val regex = Regex("https?://[^\\s<>\"'，。；、）)]+", RegexOption.IGNORE_CASE)

@@ -38,7 +38,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             val notification = notifier?.buildProgress(0, 0, 0, 0, 0, null, null)
-                ?: android.app.Notification.Builder(this).setSmallIcon(com.flowget.app.R.drawable.ic_flowget).setContentTitle("汇流 Flowget").build()
+                ?: android.app.Notification.Builder(this).setSmallIcon(com.flowget.app.R.drawable.ic_stat_flowget).setContentTitle("汇流 Flowget").build()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(DownloadNotifier.FOREGROUND_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {

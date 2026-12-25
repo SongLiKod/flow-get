@@ -34,7 +34,7 @@ class RssEngine(
     private val db: AppDatabase,
     private val engine: DownloadEngineImpl
 ) {
-    private val client = HttpClientFactory.shared()
+    private val client get() = HttpClientFactory.shared()
 
     suspend fun addFeed(url: String, title: String = "", rules: RssRule = RssRule()): String {
         val id = IdGenerator.newId()

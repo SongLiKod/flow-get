@@ -2,11 +2,19 @@ package com.flowget.app.core.network
 
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FlowResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.net.URLDecoder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class ProbeResult(
     val url: String,
@@ -50,7 +58,9 @@ object RangeProbe {
             if (total <= 0 || !supportsRanges) {
                 val req = Request.Builder().url(url).get().header("Range", "bytes=0-0").build()
                 val decorated = RequestDecorator.decorate(req.newBuilder(), url, headers, referer, cookie).build()
-                val resp = try { client.newCall(decorated).execute() } catch (e: Exception) {
+                val resp = try { client.newCall(decorated).await() } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
                     return@withContext FlowResult.Failure(
                         if (e is java.net.SocketTimeoutException) ErrorCode.ENG_TIMEOUT else ErrorCode.ENG_NETWORK,
                         e.message
@@ -92,6 +102,8 @@ object RangeProbe {
             if (fileName.isBlank()) fileName = "download_${System.currentTimeMillis()}"
             if (mime.isBlank()) mime = guessMime(fileName)
             FlowResult.Success(ProbeResult(url, finalUrl, fileName, mime, total, supportsRanges, etag, lastModified, acceptRanges))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: java.net.UnknownHostException) {
             FlowResult.Failure(ErrorCode.ENG_NETWORK, e.message)
         } catch (e: java.net.SocketTimeoutException) {
@@ -101,12 +113,29 @@ object RangeProbe {
         }
     }
 
-    private fun tryHead(client: OkHttpClient, url: String, headers: Map<String, String>, referer: String?, cookie: String?) =
+    private suspend fun tryHead(client: OkHttpClient, url: String, headers: Map<String, String>, referer: String?, cookie: String?): Response? =
         try {
             val base = Request.Builder().url(url).head()
             val req = RequestDecorator.decorate(base, url, headers, referer, cookie).build()
-            client.newCall(req).execute().takeIf { it.isSuccessful || it.code == 416 }
+            val resp = client.newCall(req).await()
+            if (resp.isSuccessful || resp.code == 416) resp else { resp.close(); null }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) { null }
+
+    private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { try { cancel() } catch (_: Throwable) { } }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) cont.resume(response)
+                else response.close()
+            }
+        })
+    }
 
     fun parseFileName(contentDisposition: String?, url: String): String {
         if (!contentDisposition.isNullOrBlank()) {

@@ -63,7 +63,9 @@ object ArchiveExtractor {
     private suspend fun mergeSplitVolumes(first: File): File? {
         val baseName = first.name.substringBeforeLast('.')
         val dir = first.parentFile ?: return null
-        val temp = File(dir, "$baseName.merged.${System.currentTimeMillis()}")
+        val ext = baseName.substringAfterLast('.', "").lowercase()
+        val suffix = if (ext.isNotBlank()) ".$ext" else ""
+        val temp = File(dir, "$baseName.merged.${System.currentTimeMillis()}$suffix")
         try {
             temp.outputStream().buffered().use { out ->
                 var idx = 1

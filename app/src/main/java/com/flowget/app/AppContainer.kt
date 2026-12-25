@@ -73,7 +73,7 @@ class AppContainer(private val context: Context) {
     val pendingNetdiskText = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pendingShortVideoText = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pendingSearchKeyword = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-    val pendingTorrentShare = kotlinx.coroutines.flow.MutableSharedFlow<Pair<ByteArray, String>>(extraBufferCapacity = 2)
+    val pendingTorrentShare = kotlinx.coroutines.flow.MutableStateFlow<Pair<ByteArray, String>?>(null)
 
     init {
         engine.mediaHandler = mediaDownloader
@@ -91,15 +91,13 @@ class AppContainer(private val context: Context) {
             }
         }
         appScope.launch {
-            try {
-                engine.ensureInitialized()
-                vaultMigrator.recover()
-                proxyServer.start()
-                while (true) {
-                    delay(30_000)
-                    try { engine.evaluateScheduleRules() } catch (_: Throwable) { }
-                }
-            } catch (t: Throwable) { FLog.e("APP", "init failed", t) }
+            try { engine.ensureInitialized() } catch (t: Throwable) { FLog.e("APP", "engine init failed", t) }
+            try { vaultMigrator.recover() } catch (t: Throwable) { FLog.w("APP", "vault recover failed: ${t.message}") }
+            try { proxyServer.start() } catch (t: Throwable) { FLog.e("APP", "proxy init failed", t) }
+            while (true) {
+                delay(30_000)
+                try { engine.evaluateScheduleRules() } catch (_: Throwable) { }
+            }
         }
         appScope.launch {
             while (true) {
@@ -135,9 +133,24 @@ class AppContainer(private val context: Context) {
     }
 
     private suspend fun indexMedia(task: TaskEntity, file: File) {
-        val files = if (file.isDirectory) file.walkTopDown().filter { it.isFile }.take(200).toList() else listOf(file)
+        val files = when {
+            task.type == "BT" -> {
+                val dir = storage.resolveDir(task.dir, null, false)
+                val btFiles = try { db.btDao().getFiles(task.id) } catch (_: Throwable) { emptyList() }
+                val selected = btFiles.filter { it.selected && it.path.isNotBlank() }
+                    .map { File(dir, it.path) }
+                    .filter { it.isFile }
+                selected.ifEmpty { if (file.isDirectory) file.walkTopDown().filter { it.isFile }.take(200).toList() else listOf(file) }
+            }
+            file.isDirectory -> file.walkTopDown().filter { it.isFile }.take(200).toList()
+            else -> listOf(file)
+        }
+        if (files.isEmpty()) return
+        // 重下/重复完成时先清理该任务旧索引，避免媒体库出现重复条目
+        try { db.mediaDao().getByTask(task.id).forEach { db.mediaDao().delete(it.id) } } catch (_: Throwable) { }
         for (f in files) {
-            val category = MediaTypeResolver.resolve(f, task.mimeType)
+            if (!f.exists() || !f.isFile) continue
+            val category = MediaTypeResolver.resolve(f, if (files.size == 1) task.mimeType else null)
             val kind = MediaTypeResolver.mediaKind(category) ?: continue
             val probe = if (kind == "VIDEO" || kind == "AUDIO") MediaProbe.probe(f) else null
             val resolution = if (probe != null && probe.width > 0 && probe.height > 0) "${probe.width}x${probe.height}" else ""

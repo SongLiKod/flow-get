@@ -163,9 +163,18 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             uri = Uri.fromFile(File(path))
             headers = emptyMap(); isStreamUrl = false
         } else if (currentTask != null) {
-            val completed = currentTask.status == TaskState.COMPLETED.name && !currentTask.savePath.isNullOrBlank() && File(currentTask.savePath!!).exists()
-            if (completed) {
-                uri = Uri.fromFile(File(currentTask.savePath!!))
+            val savedPath = currentTask.savePath
+            val savedFile = savedPath?.let { File(it) }
+            val playbackFile = when {
+                savedFile?.isFile == true -> savedFile
+                savedFile?.isDirectory == true -> savedFile.walkTopDown()
+                    .filter { it.isFile && it.length() > 0 && (it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "ts", "m4v", "mp3", "m4a", "aac", "flac", "wav", "ogg")) }
+                    .maxByOrNull { it.length() }
+                else -> null
+            }
+            val completed = currentTask.status == TaskState.COMPLETED.name && playbackFile != null
+            if (completed && playbackFile != null) {
+                uri = Uri.fromFile(playbackFile)
                 headers = emptyMap(); isStreamUrl = false
             } else if (currentTask.type == "M3U8" || currentTask.type == "DASH" || currentTask.type == "SHORTVIDEO") {
                 uri = Uri.parse(currentTask.url)
@@ -173,11 +182,16 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                 isStreamUrl = true
                 streamType = if (currentTask.type == "DASH") "DASH" else "HLS"
             } else {
-                uri = Uri.parse(vm.container.proxyServer.localUrl(currentTask.id))
+                val localUrl = vm.container.proxyServer.localUrl(currentTask.id)
+                if (localUrl.isBlank()) {
+                    errorText = "本地播放代理未就绪，请稍后重试"
+                    return
+                }
+                uri = Uri.parse(localUrl)
                 headers = emptyMap(); isStreamUrl = false
             }
         } else {
-            uri = Uri.parse(currentTask?.url ?: "")
+            uri = Uri.parse("")
             headers = emptyMap(); isStreamUrl = false
         }
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -288,14 +302,17 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     // 首次通知权限/PiP 等
 
     val currentTask = task
-    val isPartialProxy = taskId != null && currentTask != null && currentTask.status != TaskState.COMPLETED.name && currentTask.type != "M3U8" && currentTask.type != "DASH"
-    val maxSeekMs = when {
+    val isPartialProxy = taskId != null && currentTask != null && currentTask.status != TaskState.COMPLETED.name && currentTask.type != "M3U8" && currentTask.type != "DASH" && currentTask.type != "SHORTVIDEO"
+    val playableBytes = playableEnd.lastOrNull()?.last?.plus(1) ?: 0L
+    val taskSize = currentTask?.size ?: -1L
+    // 播放器进度以毫秒计，代理返回的是字节区间，需要按时长/文件大小换算
+    val playableMs = when {
         !isPartialProxy -> if (durationMs > 0) durationMs else 1L
-        else -> {
-            val end = playableEnd.lastOrNull()?.last?.plus(1) ?: 0L
-            if (end > 0) end else if (durationMs > 0) durationMs else 1L
-        }
+        durationMs > 0 && taskSize > 0 -> (durationMs.toDouble() * playableBytes.toDouble() / taskSize.toDouble()).toLong().coerceIn(1L, durationMs)
+        durationMs > 0 -> durationMs
+        else -> 1L
     }
+    val maxSeekMs = playableMs
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
@@ -358,10 +375,9 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                     onDragEnd = {
                         val target = previewSeekMs
                         if (target != null && horizontal) {
-                            val partialLimit = maxSeekMs
-                            if (isPartialProxy && target > partialLimit + 500) {
-                                vm.toast("只能拖动到已下载区间（当前可播 ${Formatters.duration(partialLimit)}）")
-                            } else player?.seekTo(target)
+                            if (isPartialProxy && target > maxSeekMs) {
+                                vm.toast("只能拖动到已下载区间（当前可播 ${Formatters.duration(maxSeekMs)}）")
+                            } else player?.seekTo(target.coerceIn(0L, maxSeekMs))
                         }
                         previewSeekMs = null
                         gestureText = null
@@ -466,7 +482,9 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                         onValueChangeFinished = {
                             val target = previewSeekMs
                             if (target != null) {
-                                if (isPartialProxy && target > maxSeekMs + 500) vm.toast("只能拖动到已下载区间") else player?.seekTo(target)
+                                val clamped = target.coerceIn(0L, maxSeekMs)
+                                if (isPartialProxy && target > maxSeekMs) vm.toast("只能拖动到已下载区间")
+                                player?.seekTo(clamped)
                             }
                             previewSeekMs = null
                         },
@@ -481,14 +499,14 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                         Text("可播 ${Formatters.duration(maxSeekMs)}${if (isPartialProxy) " (已下载区间)" else ""}", color = Color(0xFF90CAF9), fontSize = 10.sp)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }) { Icon(Icons.Default.SkipPrevious, "后退10秒", tint = Color.White) }
+                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceIn(0L, maxSeekMs)) } }) { Icon(Icons.Default.SkipPrevious, "后退10秒", tint = Color.White) }
                         IconButton(onClick = {
                             val pl = player ?: return@IconButton
                             if (pl.isPlaying) pl.pause() else pl.play()
                         }, modifier = Modifier.size(56.dp)) {
                             Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "播放/暂停", tint = Color.White, modifier = Modifier.size(40.dp))
                         }
-                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceAtMost(maxSeekMs)) } }) { Icon(Icons.Default.SkipNext, "前进10秒", tint = Color.White) }
+                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceIn(0L, maxSeekMs)) } }) { Icon(Icons.Default.SkipNext, "前进10秒", tint = Color.White) }
                         IconButton(onClick = { showSpeed = true }) { Text("${player?.playbackParameters?.speed ?: 1f}x", color = Color.White, fontSize = 12.sp) }
                         IconButton(onClick = { toggleOrientation(activity) }) { Icon(Icons.Default.ScreenRotation, "旋转", tint = Color.White) }
                         IconButton(onClick = {

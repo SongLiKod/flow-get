@@ -1,9 +1,26 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.kapt)
 }
+
+val versionProps = Properties().apply {
+    val file = rootProject.file("version.properties")
+    if (file.exists()) file.inputStream().use { input -> load(input) }
+}
+val appVersionName = versionProps.getProperty("VERSION_NAME", "1.0.0")
+val appVersionCode = versionProps.getProperty("VERSION_CODE", "10000").toInt()
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { input -> load(input) }
+}
+val releaseKeystore = rootProject.file("app/flowget-release.jks")
+val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: localProps.getProperty("FLOWGET_STORE_PASSWORD")
+val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: localProps.getProperty("FLOWGET_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: localProps.getProperty("FLOWGET_KEY_PASSWORD")
 
 android {
     namespace = "com.flowget.app"
@@ -13,8 +30,8 @@ android {
         applicationId = "com.flowget.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         ndk {
@@ -23,11 +40,13 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = rootProject.file("app/flowget-release.jks")
-            storePassword = "flowget2026"
-            keyAlias = "flowget"
-            keyPassword = "flowget2026"
+        if (releaseKeystore.exists() && !releaseStorePassword.isNullOrBlank() && !releaseKeyAlias.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -39,7 +58,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         debug {
             isMinifyEnabled = false

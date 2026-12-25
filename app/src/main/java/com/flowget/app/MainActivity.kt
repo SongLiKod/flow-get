@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -134,21 +135,29 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> {
                 val stream = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 val mime = intent.type.orEmpty()
-                if (stream != null && (mime.contains("torrent", true) || mime == "application/octet-stream" || stream.toString().contains(".torrent", true) || intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) != null)) {
+                if (stream != null) {
+                    var name = ""
                     try {
-                        val bytes = contentResolver.openInputStream(stream)?.use { it.readBytes() }
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            var name = "share_${System.currentTimeMillis()}.torrent"
-                            try {
-                                contentResolver.query(stream, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                                    if (c.moveToFirst()) name = c.getString(0) ?: name
-                                }
-                            } catch (_: Throwable) { }
-                            container.pendingTorrentShare.tryEmit(bytes to name)
-                            pendingRoute = "home"
-                            return
+                        contentResolver.query(stream, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) name = c.getString(0) ?: ""
                         }
                     } catch (_: Throwable) { }
+                    val looksTorrent = mime.contains("torrent", true) ||
+                        name.endsWith(".torrent", true) ||
+                        stream.toString().contains(".torrent", true)
+                    if (looksTorrent) {
+                        try {
+                            val bytes = contentResolver.openInputStream(stream)?.use { it.readBytes() }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                if (name.isBlank()) name = "share_${System.currentTimeMillis()}.torrent"
+                                container.pendingTorrentShare.value = bytes to name
+                                pendingRoute = "home"
+                                return
+                            }
+                        } catch (t: Throwable) {
+                            com.flowget.app.core.common.FLog.w("SHARE", "read shared torrent failed: ${t.message}")
+                        }
+                    }
                 }
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
                 if (!text.isNullOrBlank()) {
@@ -250,7 +259,12 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
         vm.pendingTorrentPreview.collectLatest { torrentImport = it }
     }
     LaunchedEffect(Unit) {
-        vm.container.pendingTorrentShare.collectLatest { (bytes, name) -> vm.prepareTorrent(bytes, name) }
+        vm.container.pendingTorrentShare.collectLatest { share ->
+            if (share != null) {
+                vm.container.pendingTorrentShare.value = null
+                vm.prepareTorrent(share.first, share.second)
+            }
+        }
     }
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
@@ -281,7 +295,7 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
                 )
             }
         ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
+            Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
                 NavHost(
                     navController = navController,
                     startDestination = "home",

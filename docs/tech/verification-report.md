@@ -1,21 +1,58 @@
 # 汇流 Flowget 功能实现与检测报告
-> 生成日期：2026-12-24 · 对应需求文档 v1.0（81 条 FR）与开发文档 v1.0（144 项 DEV）
+> 生成日期：2026-12-24 · 复核更新：2026-12-25（版本以根目录 `version.properties` 为准）
+> 对应需求文档（81 条 FR）与开发文档（144 项 DEV）
+
 ## 1. 构建与测试结果
 | 检查项 | 命令 | 结果 |
 |---|---|---|
 | Kotlin 编译 | `./gradlew :app:compileDebugKotlin` | 通过 |
-| 单元测试（16 项） | `./gradlew :app:testDebugUnitTest` | 通过（16/16） |
+| 单元测试（21 项） | `./gradlew :app:testDebugUnitTest` | 通过（21/21） |
 | Debug APK | `./gradlew :app:assembleDebug` | 通过（app-debug.apk，含 arm64-v8a/armeabi-v7a/x86_64 libtorrent4j.so） |
-| Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（app-release.apk 36MB；APK Signature Scheme v2 验签通过；dist/Flowget-v1.0.0.apk） |
+| Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（签名 APK 输出到 `dist/`，版本号取自 `version.properties`） |
 | 原生库/资产检查 | `unzip -l app-*.apk` | 3 个 ABI 的 libtorrent4j.so、assets/adapters 配置、assets/legal 均包含 |
-| Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode 10000、minSdk 26、targetSdk 35；权限最小化；服务/接收器/FileProvider 已声明 |
+| Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode/versionName 取自 version.properties、minSdk 26、targetSdk 35；服务/接收器/FileProvider 已声明 |
 
 **说明：**本环境无 Android 模拟器/实体设备，未执行仪器/UI 自动化测试；已执行编译、JVM 单测、APK 构建与 Manifest/APK 结构检查。
+
+## 1.1 v1.0.1 严格复核与修复记录（2026-12-25）
+复核方式：按 PRD 81 条 FR 与开发文档 144 项 DEV 逐模块对照源码，重点走查真实用户路径（启动引导、添加任务、下载/暂停/续传、队列、限速、FTP、BT、嗅探流媒体、播放器代理、文件操作）。上一版报告以“编译通过 + 代码存在”为主，复核发现以下会直接导致“不能用”的问题并已修复：
+
+| 问题 | 影响 | 修复 |
+|---|---|---|
+| 暂停任务时取消协程 finally 触发 schedule() 再次拉起任务 | 暂停瞬间自动恢复，状态错乱 | 先落盘 PAUSED、运行时标记 skipped，取消后再收敛状态；schedule 过滤 pausedByUser/cancelled |
+| persistFinalProgressQuiet 对无分片任务回写 doneBytes=0 | 暂停 BT/HLS/DASH/FTP 后进度清零 | 无分片记录直接跳过，仅更新 HTTP 分片任务；总进度改为按分片实体汇总 |
+| 下载请求被 OkHttp 透明 gzip 处理 | Range/长度错位，文件损坏或校验失败 | 下载/探测默认 `Accept-Encoding: identity` |
+| 限速器单次申请量大于桶容量时死循环 | 低限速下任务永久卡住 | 令牌桶容量按请求量动态兜底、先等待后扣减；策略/定时档位取最小值，离开时段自动撤销 |
+| 仅 Wi-Fi 策略暂停不自动恢复，手动暂停被误恢复 | 网络切换后任务状态异常 | 区分策略暂停/手动暂停/低电量暂停；恢复网络仅自动续跑策略暂停任务 |
+| 恢复下载时 Range/ETag/大小信息缺失 | 单线程或 ETag 缺失时退化重下、远端变更后拼接损坏 | 续传前重新探测 Range/ETag/Last-Modified/大小，变化时重置分片 |
+| FTP REST 被拒仍按旧偏移写入 | 续传文件损坏 | 记录 REST 是否被接受，被拒时截断重下；FTP 按本地 part 长度续传 |
+| HLS/DASH 下载未带 Cookie | 登录站点的嗅探流媒体全部失败 | 全链路透传任务 Cookie；MediaResolver 注入 Referer/Cookie/UA |
+| HLS 独立音轨纯音频、媒体序号/默认 IV、直播变体刷新 | 纯音频失败/直播拉错变体/解密错位 | 独立音轨直下；解析 `EXT-X-MEDIA-SEQUENCE`；直播刷新锁定所选变体；分片按任务顺序编号 |
+| 播放器把代理返回的字节当毫秒 | 边下边播拖动区间错误 | 按 `时长 × 已下载字节 / 总字节` 换算可播时长；BT 多文件按文件进度计算可播区间 |
+| 本地代理端口异步绑定竞态 | 首次边下边播拿到 port=0 失败 | 同步绑定回环端口后再启动 accept 循环 |
+| 任务删除连带文件按目录+名称误删 | 未完成任务可能误删同名已有文件 | 仅删除 savePath 实际输出与任务临时目录 |
+| 搜索筛选/排序必须在联网搜索时生效且 <100MB 逻辑写反 | 切换筛选无效果 | 聚合返回完整结果，本地实时 rank/filter；修正大小预设 |
+| 任务详情 Tracker 不刷新、请求头保存与重试两个按钮行为不一致 | 功能不可用 | 轮询读取最新任务；合并为单个“保存并重试” |
+| 冷启动分享种子丢失/普通文件被当种子 | 分享入口异常 | pendingTorrentShare 改 StateFlow，仅识别 torrent MIME/文件名 |
+| 哈希比对在主线程读大文件 | 界面卡死/ANR | 移动到 Dispatchers.IO |
+| 分卷压缩包合并临时文件丢扩展名 | `.001` 分卷解压必失败 | 合并文件保留原格式扩展名后再分派解压器 |
+| Android 14 MediaProjection 未注册回调 | 录制兜底启动失败 | createVirtualDisplay 前注册 MediaProjection.Callback |
+| 全屏弹层/首启引导未处理异形屏安全区 | 状态栏/挖孔/手势条遮挡 | 根 Scaffold 统一消费 insets + 全屏弹层/引导 `safeDrawingPadding()` |
+| 版本号/签名口令散落 | 违反版本与安全约定 | 新增 `version.properties` 作为唯一版本源；签名口令改读环境变量或本地忽略文件 |
+| 无 `.github/workflows/build.yml` | 不满足项目约定 | 参照模板补齐测试、构建、签名恢复与 Release 发布流程 |
+
+**复核后仍需真机/网络环境验证的能力（不能仅凭本机 JVM 测试判定为完全验收）：**
+- BT/磁力真实 P2P 连通性、做种、Tracker/DHT/Peer 详情与顺序预览（依赖真机 ABI 与公网 DHT）。
+- 站点嗅探/短视频/网盘官方登录与解析（依赖站点页面结构、账号授权与区域网络）。
+- DLNA 投屏、后台音频、PiP、MediaProjection 录制、外置存储路径写入。
+- 多语言切换目前仅保存设置，界面仍以简体中文为主；完整 i18n 与 UI 自动化测试待补。
+
 ## 2. 需求覆盖统计
-- FR 需求条目：81 / 81 已实现
-- DEV 开发功能条目：144 / 144 已实现
-- 单测：16 项通过（解析器/状态机/分片/续传对账/重试/脱敏/校验/错误分类）
-- 合规：DRM 不破解、网盘访问边界、搜索源默认留空、无广告/追踪 SDK、首启版权与隐私同意
+- FR 需求条目：81 条均有对应代码路径；设备/网络/站点依赖项以第 1.1 节“仍需真机验证”为准，不宣称已在本环境全部实测通过
+- DEV 开发功能条目：144 项均有对应实现文件与入口；工程采用单模块 + AppContainer 手工装配，等价覆盖文档模块职责
+- 单测：21 项通过（解析器/状态机/分片/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间）
+- 合规：DRM 不破解、网盘访问边界、无广告/追踪 SDK、首启版权与隐私同意；搜索默认启用内置公开网页检索，不预装资源站点
+- 安全修正：下载/探测强制 identity 编码；签名口令不再硬编码在构建脚本；存储与日志脱敏规则保持不变
 ## 3. FR 需求逐条实现映射
 | 编号 | 需求 | 实现位置 | 验证/说明 |
 |---|---|---|---|
@@ -263,3 +300,6 @@
 - 微信视频号等封闭生态通常无法直接解析，按需求回退到录制兜底。
 - 单模块工程 + AppContainer 手工 DI 替代文档中的 Gradle 多模块 + Hilt，包边界、接口与数据流约束保持一致，以降低构建复杂度；功能不受影响。
 - 部分平台页面结构与反爬策略可能变化，短视频/网盘解析需按 `docs/site-adapters/` 持续维护适配清单。
+- 语言设置目前仅持久化选项，界面文案仍以简体中文为主；完整的 `values-en` 全量本地化与 Compose 字符串资源迁移待后续补齐。
+- 本项目未集成 FFmpeg，HLS/DASH 合轨与音频提取使用系统 MediaExtractor/MediaMuxer；个别非 MP4 容器编码的合轨可能回退为保留原始轨道文件。
+- 2026-12-25 复核仅完成构建、单测与静态/路径走查，未执行真机下载实测；上线前建议按第 1.1 节列表逐项真机回归。

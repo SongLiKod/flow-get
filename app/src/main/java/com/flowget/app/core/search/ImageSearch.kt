@@ -47,7 +47,7 @@ class ImageSearchEngine(
     private val db: AppDatabase,
     private val settingsRepo: SettingsRepository
 ) {
-    private val client = HttpClientFactory.create(connectTimeoutSec = 15, readTimeoutSec = 45)
+    private val client get() = HttpClientFactory.forDownload()
 
     fun dHash(bitmap: Bitmap): Long {
         val small = Bitmap.createScaledBitmap(bitmap, 9, 8, true)
@@ -280,9 +280,6 @@ class ImageSearchEngine(
 
     suspend fun clearCache() {
         db.statsDao().clearImageCache()
-        try {
-            File("/data/local/tmp").exists()
-        } catch (_: Throwable) { }
     }
 
     fun parseCacheResult(json: String): List<ImageSearchResult> {

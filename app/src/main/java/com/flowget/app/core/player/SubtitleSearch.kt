@@ -15,7 +15,7 @@ data class OnlineSubtitle(val name: String, val url: String, val language: Strin
 
 /** 在线字幕匹配：由用户配置接口，播放器内手动触发；解析 JSON 结果数组。 */
 object SubtitleSearch {
-    private val client = HttpClientFactory.shared()
+    private val client get() = HttpClientFactory.shared()
 
     suspend fun search(endpointTemplate: String, query: String): FlowResult<List<OnlineSubtitle>> = withContext(Dispatchers.IO) {
         if (endpointTemplate.isBlank()) return@withContext FlowResult.Failure(ErrorCode.BRW_NO_MEDIA, "尚未配置字幕搜索接口，请先在设置中填写 URL 模板")

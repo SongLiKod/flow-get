@@ -102,6 +102,7 @@ import com.flowget.app.core.download.BatchImporter
 import com.flowget.app.core.download.DownloadRequest
 import com.flowget.app.core.download.TaskSnapshot
 import com.flowget.app.core.download.TaskType
+import com.flowget.app.core.file.FileOpener
 import com.flowget.app.core.netdisk.NetdiskRecognizer
 import com.flowget.app.core.network.ProbeResult
 import com.flowget.app.core.network.RangeProbe
@@ -298,10 +299,22 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { task ->
+                        val mediaLike = task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true ||
+                            task.type == "BT" || task.type == "M3U8" || task.type == "DASH" || task.type == "SHORTVIDEO" ||
+                            task.name.matches(Regex(".*\\.(mp4|mkv|webm|avi|mov|flv|ts|m3u8|mpd|mp3|m4a|aac|flac|wav|ogg)$", RegexOption.IGNORE_CASE))
                         TaskCard(
                             task = task,
                             onOpen = { onOpenTask(task.id) },
-                            onPlay = { onOpenPlayer(task.id) },
+                            onPlay = {
+                                if (mediaLike) onOpenPlayer(task.id)
+                                else {
+                                    val path = task.savePath
+                                    val f = path?.let { java.io.File(it) }
+                                    if (f != null && f.exists()) {
+                                        if (!FileOpener.open(context, f, task.mimeType)) vm.toast("没有可用的打开方式")
+                                    } else vm.toast("文件尚未下载完成")
+                                }
+                            },
                             onPause = { scope.launch { vm.engine.pause(task.id) } },
                             onResume = { scope.launch { vm.engine.resume(task.id) } },
                             onRetry = { scope.launch { vm.engine.retry(task.id) } },
@@ -659,6 +672,7 @@ fun AddTaskDialog(
     var probing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<ProbeResult?>(null) }
     var probeError by remember { mutableStateOf<String?>(null) }
+    var fallbackUrl by remember { mutableStateOf<String?>(null) }
     var batchItems by remember { mutableStateOf<List<com.flowget.app.core.download.BatchImportItem>>(emptyList()) }
     var magnetInfo by remember { mutableStateOf<com.flowget.app.core.bt.MagnetInfo?>(null) }
     var netdiskLink by remember { mutableStateOf<com.flowget.app.core.netdisk.NetdiskLink?>(null) }
@@ -693,19 +707,19 @@ fun AddTaskDialog(
     suspend fun analyze() {
         val raw = text.trim()
         if (raw.isBlank()) { probeError = "请输入或粘贴下载链接"; return }
-        probing = true; probeError = null; probeResult = null; batchItems = emptyList(); magnetInfo = null; netdiskLink = null; shortVideoHint = false
+        probing = true; probeError = null; probeResult = null; fallbackUrl = null; batchItems = emptyList(); magnetInfo = null; netdiskLink = null; shortVideoHint = false
         try {
             val parsed = BatchImporter.parseText(raw)
-            val nonBlankLines = raw.lines().map { it.trim() }.filter { it.isNotBlank() }
-            if (parsed.size > 1 || nonBlankLines.size > 1) {
+            val validParsed = parsed.filter { it.valid }
+            if (validParsed.size > 1) {
                 batchItems = parsed
                 showBatchList = true
                 return
             }
-            val single = parsed.firstOrNull()
-            if (single == null || !single.valid && single.reason.contains("无法识别")) {
+            val single = validParsed.firstOrNull()
+            if (single == null) {
                 // 可能是分享文案（短视频）
-                val host = try { Uri.parse(raw.substringAfter("http").let { if (it.startsWith("s") || it.startsWith(":") ) "http" + it else raw }).host } catch (_: Throwable) { null }
+                val host = try { Uri.parse(raw.substringAfter("http").let { if (it.startsWith("s") || it.startsWith(":")) "http" + it else raw }).host } catch (_: Throwable) { null }
                 if (AdapterRegistry.list().any { it.id != "general" && it.domains.any { d -> host?.contains(d, true) == true } } || raw.contains("douyin", true) || raw.contains("kuaishou", true) || raw.contains("xiaohongshu", true) || raw.contains("bilibili", true) || raw.contains("b23.tv", true)) {
                     shortVideoHint = true
                     return
@@ -725,6 +739,10 @@ fun AddTaskDialog(
                     netdiskLink = (NetdiskRecognizer.recognize(raw) as FlowResult.Success).data
                     name = text
                 }
+                single.normalizedUrl.startsWith("ftp://", true) -> {
+                    fallbackUrl = single.normalizedUrl
+                    if (name.isBlank()) name = RangeProbe.fileNameFromUrl(single.normalizedUrl)
+                }
                 else -> {
                     val res = vm.probe(single.normalizedUrl)
                     when (res) {
@@ -732,7 +750,11 @@ fun AddTaskDialog(
                             probeResult = res.data
                             if (name.isBlank()) name = res.data.fileName
                         }
-                        is FlowResult.Failure -> probeError = "${res.code.title}：${res.detail ?: res.code.suggestion}"
+                        is FlowResult.Failure -> {
+                            probeError = "${res.code.title}：${res.detail ?: res.code.suggestion}。仍可填写请求头后直接添加下载"
+                            // 鉴权/来源校验类链接探测失败时仍允许进入设置并直接入队
+                            fallbackUrl = single.normalizedUrl
+                        }
                         else -> probeError = "解析已取消"
                     }
                 }
@@ -748,10 +770,13 @@ fun AddTaskDialog(
     }
 
     fun startSingle() {
-        val url = probeResult?.url ?: magnetInfo?.let { TorrentParser.buildMagnet(it.infoHash, it.displayName ?: "BT", it.trackers) } ?: return
+        val url = probeResult?.url
+            ?: magnetInfo?.let { TorrentParser.buildMagnet(it.infoHash, it.displayName ?: "BT", it.trackers) }
+            ?: fallbackUrl
+            ?: return
         val headers = parseHeadersText(headersText)
         val type = when {
-            magnetInfo != null -> TaskType.BT
+            magnetInfo != null || url.startsWith("magnet:", true) -> TaskType.BT
             url.startsWith("ftp://", true) -> TaskType.FTP
             probeResult?.mimeType?.contains("mpegurl", true) == true || url.contains(".m3u8", true) -> TaskType.M3U8
             probeResult?.mimeType?.contains("dash+xml", true) == true || url.contains(".mpd", true) -> TaskType.DASH
@@ -802,7 +827,7 @@ fun AddTaskDialog(
                     InfoBanner("仅可下载你本人所有或已获得授权的公开内容；尊重站点与内容方版权。不破解 DRM、付费墙与登录鉴权。")
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
-                        value = text, onValueChange = { text = it; probeResult = null; probeError = null; magnetInfo = null; netdiskLink = null; shortVideoHint = false },
+                        value = text, onValueChange = { text = it; probeResult = null; probeError = null; fallbackUrl = null; magnetInfo = null; netdiskLink = null; shortVideoHint = false },
                         modifier = Modifier.fillMaxWidth(), label = { Text("下载链接 / 磁力 / 分享文案") },
                         placeholder = { Text("粘贴多条链接可批量导入") }, minLines = 3, maxLines = 6
                     )
@@ -866,12 +891,12 @@ fun AddTaskDialog(
                         Spacer(Modifier.height(10.dp))
                     }
 
-                    if (probeResult != null || magnetInfo != null) {
+                    if (probeResult != null || magnetInfo != null || fallbackUrl != null) {
                         SectionCard(title = "下载设置") {
                             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("文件名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(value = dir, onValueChange = { dir = it }, label = { Text("存储目录（留空默认）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            if (magnetInfo == null) {
+                            if (magnetInfo == null && fallbackUrl?.startsWith("ftp://", true) != true) {
                                 Spacer(Modifier.height(8.dp))
                                 Text("线程数：${threads.toInt()}", fontSize = 12.sp)
                                 Slider(value = threads, onValueChange = { threads = it }, valueRange = 1f..16f, steps = 14)

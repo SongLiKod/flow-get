@@ -14,6 +14,7 @@ import com.flowget.app.core.network.BandwidthLimiter
 import com.flowget.app.core.network.HttpClientFactory
 import com.flowget.app.core.network.NetworkMonitor
 import com.flowget.app.core.network.NetworkType
+import com.flowget.app.core.network.ProbeResult
 import com.flowget.app.core.network.RangeProbe
 import com.flowget.app.core.network.RequestDecorator
 import com.flowget.app.core.network.RetryPolicy
@@ -90,7 +91,7 @@ class DownloadEngineImpl(
     private val networkMonitor: NetworkMonitor
 ) : DownloadEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = HttpClientFactory.forDownload()
+    private val client get() = HttpClientFactory.forDownload()
     private val schedulerMutex = Mutex()
     private val runtimes = ConcurrentHashMap<String, Runtime>()
     private val _speeds = MutableStateFlow<Map<String, SpeedInfo>>(emptyMap())
@@ -104,7 +105,7 @@ class DownloadEngineImpl(
     var onTaskFailed: (suspend (TaskEntity, ErrorCode, String?) -> Unit)? = null
     var onTaskDeleted: (suspend (TaskEntity) -> Unit)? = null
     var onTaskProgress: (suspend (TaskSnapshot) -> Unit)? = null
-    private var initialized = false
+    @Volatile private var initialized = false
     private var lastLowBatteryPause = 0L
 
     data class EngineCounters(
@@ -144,12 +145,24 @@ class DownloadEngineImpl(
             networkMonitor.state.collect { type ->
                 limiter.setCurrentNetwork(type)
                 val settings = settingsRepo.snapshot()
+                if (type == NetworkType.NONE) return@collect
                 if (settings.wifiOnly && type == NetworkType.CELLULAR) {
-                    runtimes.values.filter { it.active }.forEach { rt ->
-                        val t = db.taskDao().getById(rt.taskId)
-                        if (t != null && t.type != "BT") pauseInternal(rt.taskId, byPolicy = true)
+                    runtimes.values.filter { it.active }.map { it.taskId }.forEach { id ->
+                        pauseInternal(id, byPolicy = true, autoResume = true)
                     }
-                } else if (type != NetworkType.NONE) {
+                } else {
+                    // 仅恢复因 Wi-Fi 策略自动暂停的任务，用户手动暂停的任务保持暂停
+                    val autoPaused = db.taskDao().getAll().filter {
+                        it.status == TaskState.PAUSED.name && !it.pausedByUser
+                    }
+                    autoPaused.forEach { t ->
+                        updateTaskField(t.id) {
+                            it.copy(status = TaskState.QUEUED.name, pausedByUser = false, errorCode = null, errorDetail = null, updatedAt = now())
+                        }
+                    }
+                    if (autoPaused.isNotEmpty()) {
+                        try { DownloadService.start(context) } catch (_: Throwable) { }
+                    }
                     schedule()
                 }
             }
@@ -166,6 +179,7 @@ class DownloadEngineImpl(
                 limiter.setNetworkPolicy(settings.wifiSpeedLimit, settings.cellularSpeedLimit)
                 limiter.setCurrentNetwork(networkMonitor.state.value)
                 val unfinished = db.taskDao().getUnfinished()
+                var hasRunnable = false
                 for (t in unfinished) {
                     val temp = storage.taskTempDir(t.id)
                     val part = File(temp, "data.part")
@@ -179,7 +193,11 @@ class DownloadEngineImpl(
                         t.status == "COMPLETED" || t.status == "DELETED" -> t.state()
                         else -> TaskState.QUEUED
                     }
+                    if (next == TaskState.QUEUED) hasRunnable = true
                     db.taskDao().update(t.copy(status = next.name, updatedAt = System.currentTimeMillis()))
+                }
+                if (hasRunnable) {
+                    try { DownloadService.start(context) } catch (_: Throwable) { }
                 }
                 schedule()
             } catch (t: Throwable) { FLog.e("ENG", "recover failed", t) }
@@ -307,19 +325,33 @@ class DownloadEngineImpl(
     }
 
     private suspend fun schedule() {
+        if (!initialized) return
         schedulerMutex.withLock {
             try {
                 val settings = settingsRepo.snapshot()
                 if (settings.wifiOnly && networkMonitor.state.value == NetworkType.CELLULAR) return
-                if (networkMonitor.state.value == NetworkType.NONE) return
+                if (networkMonitor.state.value == NetworkType.NONE) {
+                    networkMonitor.refresh()
+                    if (networkMonitor.state.value == NetworkType.NONE) return
+                }
                 val maxConcurrent = settings.concurrentTasks.coerceIn(1, 16)
                 var running = runtimes.values.count { it.active }
-                val queued = db.taskDao().getActive().filter { it.status == TaskState.QUEUED.name || it.status == TaskState.CONNECTING.name }
-                    .sortedWith(compareByDescending<TaskEntity> { it.priority }.thenBy { it.queueOrder }.thenBy { it.createdAt })
+                val queued = db.taskDao().getActive().filter { t ->
+                    if (t.pausedByUser) return@filter false
+                    when (t.status) {
+                        TaskState.QUEUED.name, TaskState.CONNECTING.name -> true
+                        // 异常遗留的 DOWNLOADING 状态（无活跃运行时）允许自愈重启
+                        TaskState.DOWNLOADING.name -> {
+                            val rt = runtimes[t.id]
+                            rt == null || (!rt.active && !rt.pausedByUser && !rt.cancelled)
+                        }
+                        else -> false
+                    }
+                }.sortedWith(compareByDescending<TaskEntity> { it.priority }.thenBy { it.queueOrder }.thenBy { it.createdAt })
                 for (task in queued) {
                     if (running >= maxConcurrent) break
                     val rt = runtimes.computeIfAbsent(task.id) { Runtime(task.id) }
-                    if (rt.active) continue
+                    if (rt.active || rt.pausedByUser || rt.cancelled) continue
                     rt.active = true
                     rt.pausedByUser = false
                     rt.cancelled = false
@@ -378,8 +410,8 @@ class DownloadEngineImpl(
         var mime = task.mimeType
 
         if (chunks.isEmpty()) {
-            // 新建任务：探测元信息
-            val probe = RangeProbe.probe(task.url, headers, task.referer, task.cookie, client)
+            // 新建任务：探测元信息（对可重试网络错误自动退避重试）
+            val probe = probeWithRetry(task, headers)
             if (probe is FlowResult.Failure) {
                 throw ChunkFailureException(probe.code, probe.detail ?: probe.code.title)
             }
@@ -409,7 +441,7 @@ class DownloadEngineImpl(
             }
             if (totalSize > 0) {
                 try {
-                    RandomAccessFile(partFile, "rw").use { if (it.length() < totalSize) it.setLength(totalSize) }
+                    RandomAccessFile(partFile, "rw").use { it.setLength(totalSize) }
                 } catch (e: IOException) {
                     throw ChunkFailureException(ErrorCode.ENG_IO, e.message)
                 }
@@ -419,12 +451,53 @@ class DownloadEngineImpl(
             writeMetaJson(partsMeta, task)
         } else {
             chunks = ResumeCoordinator.reconcile(chunks, partFile)
-            db.chunkDao().insertAll(chunks)
             totalSize = if (task.size > 0) task.size else chunks.firstOrNull()?.end ?: -1
-            singleStream = chunks.size == 1 && (chunks[0].end <= 0 || !task.etag.isNullOrBlank() && chunks[0].end == totalSize)
-            // 恢复时默认按多分片调度；若仅一个分片则单流
-            if (chunks.size == 1) singleStream = true
-            supportsRanges = task.etag != null || chunks.size > 1
+            val probe = probeWithRetry(task, headers)
+            if (probe is FlowResult.Success) {
+                val data = probe.data
+                supportsRanges = data.supportsRanges
+                val sizeChanged = data.totalSize > 0 && totalSize > 0 && data.totalSize != totalSize
+                val etagChanged = !task.etag.isNullOrBlank() && !data.etag.isNullOrBlank() && task.etag != data.etag
+                val modifiedChanged = !task.lastModified.isNullOrBlank() && !data.lastModified.isNullOrBlank() && task.lastModified != data.lastModified
+                if (sizeChanged || etagChanged || modifiedChanged) {
+                    // 远端文件已变化：放弃旧分片，从头规划，避免拼接损坏
+                    try { partFile.delete() } catch (_: Throwable) { }
+                    totalSize = data.totalSize
+                    chunks = if (supportsRanges && totalSize > 0) ChunkPlanner.plan(task.id, totalSize, task.threads)
+                    else listOf(ChunkEntity(task.id, 0, 0, totalSize, 0, 0, "PENDING"))
+                    db.chunkDao().deleteByTask(task.id)
+                    db.chunkDao().insertAll(chunks)
+                    if (totalSize > 0) {
+                        try { RandomAccessFile(partFile, "rw").use { it.setLength(totalSize) } } catch (_: Throwable) { }
+                    }
+                    updateTaskField(task.id) {
+                        it.copy(doneBytes = 0, size = totalSize, etag = data.etag, lastModified = data.lastModified,
+                            url = data.finalUrl, mimeType = data.mimeType.takeIf { m -> m.isNotBlank() && m != "application/octet-stream" } ?: it.mimeType, updatedAt = now())
+                    }
+                } else {
+                    if (data.totalSize > 0 && totalSize <= 0) totalSize = data.totalSize
+                    updateTaskField(task.id) {
+                        it.copy(
+                            size = if (data.totalSize > 0) data.totalSize else it.size,
+                            etag = data.etag ?: it.etag,
+                            lastModified = data.lastModified ?: it.lastModified,
+                            url = data.finalUrl,
+                            mimeType = data.mimeType.takeIf { m -> m.isNotBlank() && m != "application/octet-stream" } ?: it.mimeType,
+                            updatedAt = now()
+                        )
+                    }
+                }
+                task = db.taskDao().getById(task.id) ?: return
+                db.chunkDao().insertAll(chunks)
+            } else if (probe is FlowResult.Failure && (probe.code == ErrorCode.ENG_AUTH || probe.code == ErrorCode.ENG_NOT_FOUND)) {
+                throw ChunkFailureException(probe.code, probe.detail ?: probe.code.title)
+            } else {
+                // 网络暂时不可用：沿用既有分片状态，交给分片下载阶段重试
+                supportsRanges = chunks.size > 1
+                db.chunkDao().insertAll(chunks)
+            }
+            // 恢复时若仅一个分片则按单流处理；是否支持 Range 以本次探测结果为准
+            singleStream = chunks.size == 1
         }
         rt.totalSize = totalSize
         rt.supportsRanges = supportsRanges
@@ -486,6 +559,7 @@ class DownloadEngineImpl(
             rt.chunkStates.clear(); rt.chunkStates[0] = "PENDING"
             if (totalSize > 0) RandomAccessFile(partFile, "rw").use { it.setLength(totalSize) }
             updateTaskField(task.id) { it.copy(doneBytes = 0) }
+            writeChunksJson(chunksFile, listOf(single))
             downloadChunk(task, rt, single, totalSize, partFile, chunksFile, headers)
         }
 
@@ -498,6 +572,21 @@ class DownloadEngineImpl(
         }
         rt.playableEnd = if (totalSize > 0) totalSize else partFile.length()
         finalizeHttpTask(task.id)
+    }
+
+    private suspend fun probeWithRetry(task: TaskEntity, headers: Map<String, String>): FlowResult<ProbeResult> {
+        val settings = settingsRepo.snapshot()
+        val policy = RetryPolicy(maxRetries = settings.retryCount, baseDelayMs = settings.retryIntervalMs.coerceAtLeast(200))
+        var last: FlowResult<ProbeResult> = FlowResult.Failure(ErrorCode.ENG_NETWORK)
+        for (attempt in 0..settings.retryCount) {
+            currentCoroutineContext().ensureActive()
+            last = RangeProbe.probe(task.url, headers, task.referer, task.cookie, client)
+            if (last is FlowResult.Success) return last
+            val fail = last as? FlowResult.Failure ?: return last
+            if (!ErrorClassifier.isRetryable(fail.code) || attempt >= settings.retryCount) return last
+            delay(policy.delayFor(attempt + 1))
+        }
+        return last
     }
 
     private suspend fun downloadChunk(
@@ -524,7 +613,6 @@ class DownloadEngineImpl(
             }
             val offset = chunk.start + done
             val rangeEnd = if (endExclusive >= 0) endExclusive - 1 else null
-            val useRange = !(rt.singleStream && !rt.supportsRanges && offset == 0L) && (rt.supportsRanges || offset > 0 || rt.singleStream)
             try {
                 val builder = Request.Builder().url(task.url).get()
                 if (rt.singleStream && !rt.supportsRanges) {
@@ -547,8 +635,11 @@ class DownloadEngineImpl(
                             throw ChunkHttpException(ErrorClassifier.fromHttp(code), "HTTP $code")
                         }
                         if (code >= 500) throw ChunkHttpException(ErrorClassifier.fromHttp(code), "HTTP $code")
+                        if (code == 200 && !rt.singleStream) {
+                            // 多分片请求收到 200：服务器忽略了 Range，整任务回退单流
+                            throw FallbackRequiredException()
+                        }
                         if (code == 200 && offset > 0) {
-                            if (!rt.singleStream) throw FallbackRequiredException()
                             // 单流且服务器忽略 Range：从 0 重下
                             done = 0
                             chunk = chunk.copy(done = 0)
@@ -684,7 +775,6 @@ class DownloadEngineImpl(
         task: TaskEntity, rt: Runtime, chunksFile: File, force: Boolean, singleChunk: ChunkEntity? = null
     ) {
         rt.persistMutex.withLock {
-            val totalDone = rt.chunkProgress.values.sum()
             val chunkEntities = db.chunkDao().getByTask(task.id)
             val updated = chunkEntities.map { c ->
                 val done = rt.chunkProgress[c.chunkIndex] ?: c.done
@@ -694,6 +784,7 @@ class DownloadEngineImpl(
                 if (singleChunk != null) list.map { if (it.chunkIndex == singleChunk.chunkIndex) it.copy(done = singleChunk.done, state = singleChunk.state) else it }
                 else list
             }
+            val totalDone = updated.sumOf { c -> if (c.end >= 0) c.done.coerceIn(0L, c.end - c.start) else c.done.coerceAtLeast(0) }
             if (updated.isNotEmpty()) db.chunkDao().insertAll(updated)
             updateTaskField(task.id) { it.copy(doneBytes = totalDone, updatedAt = now()) }
             writeChunksJson(chunksFile, updated)
@@ -707,11 +798,14 @@ class DownloadEngineImpl(
             val task = db.taskDao().getById(rt.taskId) ?: return
             val chunksFile = File(storage.taskTempDir(rt.taskId), "chunks.json")
             rt.persistMutex.withLock {
-                val totalDone = rt.chunkProgress.values.sum()
-                val entities = db.chunkDao().getByTask(task.id).map { c ->
+                val existing = db.chunkDao().getByTask(task.id)
+                // BT / 流媒体 / FTP 没有分片记录，进度由各自执行器维护；此处不得回写为 0
+                if (existing.isEmpty()) return@withLock
+                val entities = existing.map { c ->
                     c.copy(done = rt.chunkProgress[c.chunkIndex] ?: c.done, state = rt.chunkStates[c.chunkIndex] ?: c.state)
                 }
-                if (entities.isNotEmpty()) db.chunkDao().insertAll(entities)
+                val totalDone = entities.sumOf { c -> if (c.end >= 0) c.done.coerceIn(0L, c.end - c.start) else c.done.coerceAtLeast(0) }
+                db.chunkDao().insertAll(entities)
                 updateTaskField(task.id) { it.copy(doneBytes = totalDone, updatedAt = now()) }
                 writeChunksJson(chunksFile, entities)
             }
@@ -729,8 +823,7 @@ class DownloadEngineImpl(
             }
             val tmp = File(file.parentFile, "chunks.json.tmp")
             tmp.writeText(arr.toString())
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
+            atomicReplace(tmp, file)
         } catch (t: Throwable) { FLog.w("ENG", "write chunks failed ${t.message}") }
     }
 
@@ -743,9 +836,21 @@ class DownloadEngineImpl(
             }
             val tmp = File(file.parentFile, "meta.json.tmp")
             tmp.writeText(obj.toString())
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
+            atomicReplace(tmp, file)
         } catch (_: Throwable) { }
+    }
+
+    private fun atomicReplace(tmp: File, target: File) {
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(), target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: Throwable) {
+            if (target.exists()) target.delete()
+            tmp.renameTo(target)
+        }
     }
 
     private suspend fun finalizeHttpTask(taskId: String) {
@@ -808,17 +913,22 @@ class DownloadEngineImpl(
         updateTaskField(task.id) { it.copy(status = TaskState.CONNECTING.name, errorCode = null, updatedAt = now()) }
         val tempDir = storage.taskTempDir(task.id)
         val part = File(tempDir, "data.part")
-        val chunks = db.chunkDao().getByTask(task.id)
-        val existingDone = chunks.firstOrNull()?.done ?: 0L
+        val existingDone = if (part.exists()) part.length() else 0L
         var total = task.size
-        if (total <= 0) total = FtpDownloader.size(task.url)
+        if (total <= 0) {
+            total = FtpDownloader.size(task.url)
+            if (total > 0) updateTaskField(task.id) { it.copy(size = total) }
+        }
         val targetDir = storage.resolveDir(task.dir, task.mimeType, settingsRepo.snapshot().saveByType)
-        storage.checkSpace(targetDir, if (total > 0) total else 0)
+        val space = storage.checkSpace(targetDir, if (total > 0) total else 0)
+        if (space is FlowResult.Failure) throw ChunkFailureException(space.code, space.detail)
         rt.totalSize = total
-        updateTaskField(task.id) { it.copy(status = TaskState.DOWNLOADING.name, size = total, updatedAt = now()) }
+        val baseline = if (existingDone > 0) existingDone else 0L
+        rt.playableEnd = baseline
+        updateTaskField(task.id) { it.copy(status = TaskState.DOWNLOADING.name, doneBytes = baseline, size = total, updatedAt = now()) }
         val result = FtpDownloader.retrieve(task.url, part, existingDone) { n ->
             rt.bytesCounter.addAndGet(n)
-            rt.playableEnd += n
+            rt.playableEnd = part.length()
             val now = System.currentTimeMillis()
             if (now - rt.lastPersist > 1000) {
                 rt.lastPersist = now
@@ -830,9 +940,9 @@ class DownloadEngineImpl(
         when (result) {
             is FlowResult.Failure -> throw ChunkFailureException(result.code, result.detail)
             is FlowResult.Success -> {
-                val bytes = result.data
                 val finalDir = storage.resolveDir(task.dir, task.mimeType, settingsRepo.snapshot().saveByType)
                 val finalFile = storage.uniqueFile(finalDir, task.name, task.conflictPolicy)
+                if (!finalFile.parentFile?.exists()!!) finalFile.parentFile?.mkdirs()
                 if (!part.renameTo(finalFile)) copyFile(part, finalFile)
                 updateTaskField(task.id) {
                     it.copy(status = TaskState.COMPLETED.name, doneBytes = finalFile.length(), size = finalFile.length(), savePath = finalFile.absolutePath, completedAt = now(), updatedAt = now())
@@ -848,10 +958,13 @@ class DownloadEngineImpl(
     private suspend fun executeMedia(task: TaskEntity, rt: Runtime) {
         val handler = mediaHandler ?: throw ChunkFailureException(ErrorCode.BRW_PARSE, "流媒体处理模块未初始化")
         updateTaskField(task.id) { it.copy(status = TaskState.DOWNLOADING.name, errorCode = null, updatedAt = now()) }
+        var lastReportedDone = 0L
         val result = handler.runTask(
             task,
             onProgress = { done, total ->
-                rt.bytesCounter.addAndGet(0)
+                val delta = (done - lastReportedDone).coerceAtLeast(0)
+                lastReportedDone = done
+                rt.bytesCounter.addAndGet(delta)
                 rt.playableEnd = done
                 rt.totalSize = total
                 updateTaskField(task.id) { it.copy(doneBytes = done, size = if (total > 0) total else it.size, updatedAt = now()) }
@@ -943,17 +1056,22 @@ class DownloadEngineImpl(
         if (failed != null) { try { onTaskFailed?.invoke(failed, code, detail) } catch (_: Throwable) { } }
     }
 
-    override suspend fun pause(taskId: String) = pauseInternal(taskId, byPolicy = false)
+    override suspend fun pause(taskId: String) = withContext(Dispatchers.IO) { pauseInternal(taskId, byPolicy = false) }
 
-    private suspend fun pauseInternal(taskId: String, byPolicy: Boolean) {
+    private suspend fun pauseInternal(taskId: String, byPolicy: Boolean, autoResume: Boolean = false) {
         val task = db.taskDao().getById(taskId) ?: return
         if (task.state() == TaskState.COMPLETED || task.state() == TaskState.DELETED) return
-        if (task.typeEnum() == TaskType.BT) {
-            try { btHandler?.pause(taskId) } catch (_: Throwable) { }
-            updateTaskField(taskId) { it.copy(status = TaskState.PAUSED.name, pausedByUser = true, updatedAt = now()) }
-            return
+        // 用户手动暂停保持 pausedByUser=true；因 Wi-Fi 策略自动暂停的标记为可自动恢复
+        val userPaused = !(byPolicy && autoResume)
+        // 先落盘 PAUSED 状态，避免取消任务时 finally 触发 schedule() 把任务再次拉起
+        updateTaskField(taskId) {
+            if (it.state() == TaskState.COMPLETED) it
+            else it.copy(status = TaskState.PAUSED.name, pausedByUser = userPaused, updatedAt = now())
         }
         val rt = runtimes[taskId]
+        if (task.typeEnum() == TaskType.BT) {
+            try { btHandler?.pause(taskId) } catch (_: Throwable) { }
+        }
         if (rt != null) {
             rt.pausedByUser = true
             rt.activeCalls.forEach { try { it.cancel() } catch (_: Throwable) { } }
@@ -964,15 +1082,17 @@ class DownloadEngineImpl(
             if (rt.active) { rt.active = false }
             persistFinalProgressQuiet(rt)
         }
+        // 取消过程中任务可能写回了 CONNECTING/DOWNLOADING，这里再次收敛为 PAUSED
         updateTaskField(taskId) {
-            if (it.state() == TaskState.COMPLETED) it else it.copy(status = TaskState.PAUSED.name, pausedByUser = true, updatedAt = now())
+            if (it.state() == TaskState.COMPLETED) it
+            else it.copy(status = TaskState.PAUSED.name, pausedByUser = userPaused, updatedAt = now())
         }
         schedule()
     }
 
-    override suspend fun resume(taskId: String) {
-        val task = db.taskDao().getById(taskId) ?: return
-        if (task.status == TaskState.COMPLETED.name || task.status == TaskState.DELETED.name) return
+    override suspend fun resume(taskId: String) = withContext(Dispatchers.IO) {
+        val task = db.taskDao().getById(taskId) ?: return@withContext
+        if (task.status == TaskState.COMPLETED.name || task.status == TaskState.DELETED.name) return@withContext
         updateTaskField(taskId) { it.copy(status = TaskState.QUEUED.name, pausedByUser = false, errorCode = null, errorDetail = null, updatedAt = now()) }
         if (task.typeEnum() == TaskType.BT) {
             try { btHandler?.resume(taskId) } catch (_: Throwable) { }
@@ -981,8 +1101,8 @@ class DownloadEngineImpl(
         schedule()
     }
 
-    override suspend fun cancel(taskId: String, deleteFiles: Boolean) {
-        val task = db.taskDao().getById(taskId) ?: return
+    override suspend fun cancel(taskId: String, deleteFiles: Boolean) = withContext(Dispatchers.IO) {
+        val task = db.taskDao().getById(taskId) ?: return@withContext
         val rt = runtimes[taskId]
         if (rt != null) {
             rt.cancelled = true
@@ -996,13 +1116,13 @@ class DownloadEngineImpl(
         val tempDir = storage.taskTempDir(taskId)
         try { tempDir.deleteRecursively() } catch (_: Throwable) { }
         if (deleteFiles) {
-            task.savePath?.let { path -> try { File(path).delete() } catch (_: Throwable) { } }
-            val targetDir = if (task.dir.isNotBlank()) File(task.dir) else null
-            if (targetDir != null) {
-                val dir = storage.resolveDir(task.dir, task.mimeType, settingsRepo.snapshot().saveByType)
-                val f = File(dir, task.name)
-                if (f.exists()) f.delete()
+            task.savePath?.let { path ->
+                try {
+                    val f = File(path)
+                    if (f.isDirectory) f.deleteRecursively() else f.delete()
+                } catch (_: Throwable) { }
             }
+            try { db.mediaDao().getByTask(taskId).forEach { db.mediaDao().delete(it.id) } } catch (_: Throwable) { }
         }
         try { db.chunkDao().deleteByTask(taskId) } catch (_: Throwable) { }
         try { db.btDao().deleteFiles(taskId); db.btDao().deletePeers(taskId) } catch (_: Throwable) { }
@@ -1017,16 +1137,16 @@ class DownloadEngineImpl(
         runtimes.remove(taskId)
     }
 
-    override suspend fun retry(taskId: String) {
-        val task = db.taskDao().getById(taskId) ?: return
-        if (task.state() == TaskState.DELETED) return
+    override suspend fun retry(taskId: String) = withContext(Dispatchers.IO) {
+        val task = db.taskDao().getById(taskId) ?: return@withContext
+        if (task.state() == TaskState.DELETED) return@withContext
         updateTaskField(taskId) { it.copy(status = TaskState.QUEUED.name, errorCode = null, errorDetail = null, pausedByUser = false, retryCount = 0, updatedAt = now()) }
         try { DownloadService.start(context) } catch (_: Throwable) { }
         schedule()
     }
 
-    override suspend fun reDownload(taskId: String) {
-        val task = db.taskDao().getById(taskId) ?: return
+    override suspend fun reDownload(taskId: String) = withContext(Dispatchers.IO) {
+        val task = db.taskDao().getById(taskId) ?: return@withContext
         val rt = runtimes[taskId]
         rt?.activeCalls?.forEach { try { it.cancel() } catch (_: Throwable) { } }
         rt?.job?.cancelAndJoin()
@@ -1043,7 +1163,7 @@ class DownloadEngineImpl(
         schedule()
     }
 
-    override suspend fun setSpeedLimit(taskId: String?, bytesPerSec: Long?) {
+    override suspend fun setSpeedLimit(taskId: String?, bytesPerSec: Long?) = withContext(Dispatchers.IO) {
         if (taskId == null) {
             limiter.setGlobalLimit(bytesPerSec)
         } else {
@@ -1052,7 +1172,7 @@ class DownloadEngineImpl(
         }
     }
 
-    override suspend fun startAll() {
+    override suspend fun startAll() = withContext(Dispatchers.IO) {
         val unfinished = db.taskDao().getUnfinished()
         unfinished.forEach { t ->
             if (t.status == TaskState.PAUSED.name || t.status == TaskState.FAILED.name || t.status == TaskState.QUEUED.name) {
@@ -1063,16 +1183,42 @@ class DownloadEngineImpl(
         schedule()
     }
 
-    override suspend fun pauseAll() {
-        val active = runtimes.values.filter { it.active }.map { it.taskId }
-        val queued = db.taskDao().getAll().filter { it.status == TaskState.QUEUED.name }.map { it.id }
-        (active + queued).forEach { pauseInternal(it, byPolicy = false) }
+    override suspend fun pauseAll() = withContext(Dispatchers.IO) {
+        val unfinished = db.taskDao().getUnfinished()
+        // 先统一落盘 PAUSED，避免逐个取消时旧任务 finally 把后续排队任务启动
+        unfinished.forEach { t ->
+            updateTaskField(t.id) {
+                if (it.state() == TaskState.COMPLETED || it.state() == TaskState.DELETED) it
+                else it.copy(status = TaskState.PAUSED.name, pausedByUser = true, updatedAt = now())
+            }
+        }
+        for (t in unfinished) {
+            val rt = runtimes[t.id]
+            if (t.typeEnum() == TaskType.BT) {
+                try { btHandler?.pause(t.id) } catch (_: Throwable) { }
+            }
+            if (rt != null) {
+                rt.pausedByUser = true
+                rt.activeCalls.forEach { try { it.cancel() } catch (_: Throwable) { } }
+                val job = rt.job
+                if (job != null) withTimeoutOrNull(3000) { job.cancelAndJoin() }
+                if (rt.active) rt.active = false
+                persistFinalProgressQuiet(rt)
+            }
+        }
         updateTaskFieldAllQueuedPaused()
+        // 收敛取消过程中可能被写回的其他未完成状态
+        db.taskDao().getUnfinished().forEach { t ->
+            if (t.status != TaskState.PAUSED.name) {
+                db.taskDao().update(t.copy(status = TaskState.PAUSED.name, pausedByUser = true, updatedAt = now()))
+            }
+        }
+        schedule()
     }
 
     private suspend fun updateTaskFieldAllQueuedPaused() {
         db.taskDao().getAll().forEach { t ->
-            if (t.status == TaskState.QUEUED.name) {
+            if (t.status == TaskState.QUEUED.name || t.status == TaskState.CONNECTING.name) {
                 db.taskDao().update(t.copy(status = TaskState.PAUSED.name, pausedByUser = true, updatedAt = now()))
             }
         }
@@ -1080,10 +1226,10 @@ class DownloadEngineImpl(
 
     suspend fun reorder(taskId: String, newOrder: Long) = updateTaskField(taskId) { it.copy(queueOrder = newOrder, updatedAt = now()) }
     suspend fun setPriority(taskId: String, priority: Int) = updateTaskField(taskId) { it.copy(priority = priority, updatedAt = now()) }
-    suspend fun rename(taskId: String, newName: String) {
-        val t = db.taskDao().getById(taskId) ?: return
+    suspend fun rename(taskId: String, newName: String) = withContext(Dispatchers.IO) {
+        val t = db.taskDao().getById(taskId) ?: return@withContext
         val safeNew = newName.trim()
-        if (safeNew.isBlank()) return
+        if (safeNew.isBlank()) return@withContext
         var newSavePath = t.savePath
         val oldPath = t.savePath
         if (t.status == TaskState.COMPLETED.name && oldPath != null) {
@@ -1101,8 +1247,8 @@ class DownloadEngineImpl(
         updateTaskField(taskId) { it.copy(name = safeNew, savePath = newSavePath, updatedAt = now()) }
     }
 
-    suspend fun moveDir(taskId: String, newDir: String) {
-        val t = db.taskDao().getById(taskId) ?: return
+    suspend fun moveDir(taskId: String, newDir: String) = withContext(Dispatchers.IO) {
+        val t = db.taskDao().getById(taskId) ?: return@withContext
         var newSavePath = t.savePath
         if (t.status == TaskState.COMPLETED.name && !t.savePath.isNullOrBlank()) {
             val oldFile = File(t.savePath!!)
@@ -1200,10 +1346,10 @@ class DownloadEngineImpl(
     suspend fun evaluateScheduleRules() {
         try {
             val rules = db.statsDao().observeSchedules().first().filter { it.enabled }
-            if (rules.isEmpty()) return
             val cal = java.util.Calendar.getInstance()
             val minute = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
             val dayBit = 1 shl cal.get(java.util.Calendar.DAY_OF_WEEK)
+            var activeLimit: Long? = null
             for (rule in rules) {
                 if (rule.daysMask != 0 && (rule.daysMask and dayBit) == 0) continue
                 val inWindow = if (rule.startMinute <= rule.endMinute) minute in rule.startMinute until rule.endMinute
@@ -1212,9 +1358,11 @@ class DownloadEngineImpl(
                 when (rule.action) {
                     "START" -> if (db.taskDao().getUnfinished().any { it.status == TaskState.PAUSED.name && !it.pausedByUser }) startAll()
                     "PAUSE" -> pauseAll()
-                    "LIMIT" -> limiter.setGlobalLimit(rule.speedBytes)
+                    "LIMIT" -> if (rule.speedBytes > 0) activeLimit = minOf(activeLimit ?: Long.MAX_VALUE, rule.speedBytes)
                 }
             }
+            // 时段内按最低限速档执行；离开时段后撤销计划限速，恢复手动/网络策略档位
+            limiter.setScheduleLimit(activeLimit)
         } catch (t: Throwable) { FLog.w("ENG", "schedule eval failed ${t.message}") }
     }
 

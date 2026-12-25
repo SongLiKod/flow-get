@@ -1,5 +1,6 @@
 package com.flowget.app.core.network
 
+import com.flowget.app.BuildConfig
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.net.InetSocketAddress
@@ -16,14 +17,27 @@ data class ProxyConfig(
 )
 
 object HttpClientFactory {
-    const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14; Flowget/1.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    val DEFAULT_UA: String
+        get() = "Mozilla/5.0 (Linux; Android 14; Flowget/${BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
-    private var userAgent: String = DEFAULT_UA
-    private var proxyConfig: ProxyConfig = ProxyConfig()
+    private val lock = Any()
+    @Volatile private var userAgent: String = "Mozilla/5.0 (Linux; Android 14; Flowget/${BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    @Volatile private var proxyConfig: ProxyConfig = ProxyConfig()
+    @Volatile private var cachedDownloadClient: OkHttpClient? = null
+    @Volatile private var cachedSharedClient: OkHttpClient? = null
 
     fun configure(userAgent: String?, proxy: ProxyConfig?) {
-        if (!userAgent.isNullOrBlank()) this.userAgent = userAgent
-        if (proxy != null) this.proxyConfig = proxy
+        synchronized(lock) {
+            val nextUa = userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_UA
+            val nextProxy = proxy ?: proxyConfig
+            if (nextUa != this.userAgent || nextProxy != proxyConfig) {
+                this.userAgent = nextUa
+                this.proxyConfig = nextProxy
+                // 配置变化后旧连接池/代理客户端立即失效，保证设置即时生效
+                cachedDownloadClient = null
+                cachedSharedClient = null
+            }
+        }
     }
 
     fun currentUserAgent(): String = userAgent
@@ -65,7 +79,12 @@ object HttpClientFactory {
         return builder.build()
     }
 
-    fun shared(): OkHttpClient = create()
+    fun shared(): OkHttpClient = synchronized(lock) {
+        cachedSharedClient ?: create().also { cachedSharedClient = it }
+    }
 
-    fun forDownload(): OkHttpClient = create(readTimeoutSec = 25, followRedirects = true, retryOnConnectionFailure = true)
+    fun forDownload(): OkHttpClient = synchronized(lock) {
+        cachedDownloadClient ?: create(readTimeoutSec = 25, followRedirects = true, retryOnConnectionFailure = true)
+            .also { cachedDownloadClient = it }
+    }
 }

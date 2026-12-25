@@ -33,9 +33,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val pendingBrowserUrl = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val pendingNetdiskLink = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val pendingTorrentPreview = MutableSharedFlow<TorrentImport>(extraBufferCapacity = 2)
-    val pendingPlayTask = MutableSharedFlow<String>(extraBufferCapacity = 2)
-    val pendingShortVideo = MutableSharedFlow<String>(extraBufferCapacity = 2)
+    val pendingTorrentPreview = MutableSharedFlow<TorrentImport>(replay = 1, extraBufferCapacity = 2)
+    val pendingPlayTask = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 2)
+    val pendingShortVideo = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 2)
     val pendingNetdiskText get() = container.pendingNetdiskText
     val pendingSearchKeyword get() = container.pendingSearchKeyword
     val pendingAddLink get() = container.pendingAddLink

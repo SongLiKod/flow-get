@@ -72,12 +72,9 @@ object FtpDownloader {
                     val cwd = s.command("CWD ${dir.ifBlank { "/" }}")
                     if (cwd.startsWith("250")) remotePath = name
                 }
-                if (startOffset > 0) {
-                    val rest = s.command("REST $startOffset")
-                    if (!rest.startsWith("350")) {
-                        // 服务器不支持续传，将从 0 重新开始
-                    }
-                }
+                val restAccepted = if (startOffset > 0) {
+                    s.command("REST $startOffset").startsWith("350")
+                } else false
                 val dataSocket = s.openPassive()
                 val retr = s.command("RETR $remotePath")
                 if (!retr.startsWith("150") && !retr.startsWith("125")) {
@@ -85,7 +82,8 @@ object FtpDownloader {
                     return@withContext FlowResult.Failure(ErrorCode.ENG_FTP, "RETR 失败: $retr")
                 }
                 val raf = RandomAccessFile(dest, "rw")
-                val actualStart = if (retr.startsWith("150") && startOffset > 0) startOffset else 0L
+                val actualStart = if (restAccepted) startOffset else 0L
+                if (actualStart == 0L) raf.setLength(0)
                 raf.seek(actualStart)
                 var written = actualStart
                 dataSocket.getInputStream().use { input ->

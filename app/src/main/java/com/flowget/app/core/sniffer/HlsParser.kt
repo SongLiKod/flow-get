@@ -46,7 +46,8 @@ data class HlsPlaylist(
     val subtitles: List<HlsSubtitle> = emptyList(),
     val audioTracks: List<HlsAudioTrack> = emptyList(),
     val ended: Boolean = true,
-    val version: Int = 3
+    val version: Int = 3,
+    val mediaSequence: Int = 0
 )
 
 /** HLS/m3u8 解析：主清单/媒体清单、多码率变体、EXT-X-KEY（AES-128）、EXT-X-MAP、字幕与音轨。 */
@@ -67,9 +68,19 @@ object HlsParser {
         val media = mutableListOf<Pair<Map<String, String>, String>>() // attrs + uri
         var pending: Map<String, String>? = null
         var version = 3
+        var drm = false
+        var encryption = "NONE"
         lines.forEach { line ->
             when {
                 line.startsWith("#EXT-X-VERSION:") -> version = line.substringAfter(':').trim().toIntOrNull() ?: 3
+                line.startsWith("#EXT-X-SESSION-KEY:") -> {
+                    val attrs = parseAttributes(line.substringAfter(':'))
+                    val method = attrs["METHOD"]?.uppercase() ?: ""
+                    if (method.isNotBlank() && method != "NONE" && method != "AES-128") {
+                        drm = true
+                        encryption = method
+                    }
+                }
                 line.startsWith("#EXT-X-STREAM-INF:") -> pending = parseAttributes(line.substringAfter(':'))
                 line.startsWith("#EXT-X-MEDIA:") -> {
                     val attrs = parseAttributes(line.substringAfter(':'))
@@ -111,7 +122,8 @@ object HlsParser {
         return FlowResult.Success(
             HlsPlaylist(
                 baseUrl = baseUrl, isMaster = true, variants = variants.sortedByDescending { it.bandwidth },
-                subtitles = subtitles, audioTracks = audioList, version = version
+                subtitles = subtitles, audioTracks = audioList, version = version,
+                drmProtected = drm, encryption = encryption
             )
         )
     }
@@ -130,6 +142,7 @@ object HlsParser {
         var initMap: String? = null
         var ended = false
         var version = 3
+        var mediaSequence = 0
         var pendingVariant = false
         val subtitles = mutableListOf<HlsSubtitle>()
         val audioTracks = mutableListOf<HlsAudioTrack>()
@@ -139,6 +152,10 @@ object HlsParser {
             when {
                 line.startsWith("#EXT-X-VERSION:") -> version = line.substringAfter(':').trim().toIntOrNull() ?: 3
                 line.startsWith("#EXT-X-TARGETDURATION:") -> targetDuration = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                    mediaSequence = line.substringAfter(':').trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    sequence = mediaSequence
+                }
                 line.startsWith("#EXT-X-ENDLIST") -> ended = true
                 line.startsWith("#EXT-X-DISCONTINUITY") -> pendingDiscontinuity = true
                 line.startsWith("#EXT-X-STREAM-INF:") -> pendingVariant = true // 混合清单容错
@@ -213,7 +230,8 @@ object HlsParser {
             HlsPlaylist(
                 baseUrl = baseUrl, isMaster = false, segments = segments, targetDuration = targetDuration,
                 totalDuration = totalDuration, drmProtected = drm, encryption = encrypted,
-                initMapUri = initMap, subtitles = subtitles, audioTracks = audioTracks, ended = ended, version = version
+                initMapUri = initMap, subtitles = subtitles, audioTracks = audioTracks, ended = ended, version = version,
+                mediaSequence = mediaSequence
             )
         )
     }

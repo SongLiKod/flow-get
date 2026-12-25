@@ -473,6 +473,7 @@ private fun HashDialog(file: File, onDismiss: () -> Unit) {
     var result by remember { mutableStateOf<HashUtil.HashResult?>(null) }
     var expected by remember { mutableStateOf("") }
     var verified by remember { mutableStateOf<Boolean?>(null) }
+    var verifying by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("文件校验：${file.name}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
@@ -496,8 +497,12 @@ private fun HashDialog(file: File, onDismiss: () -> Unit) {
                     OutlinedTextField(value = expected, onValueChange = { expected = it; verified = null }, label = { Text("输入期望值进行比对") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = {
-                            verified = HashUtil.verify(file, expected, r.algo)
-                        }, enabled = expected.isNotBlank()) { Text("比对") }
+                            verifying = true
+                            scope.launch {
+                                verified = withContext(Dispatchers.IO) { HashUtil.verify(file, expected, r.algo) }
+                                verifying = false
+                            }
+                        }, enabled = expected.isNotBlank() && !verifying) { Text(if (verifying) "比对中…" else "比对") }
                         verified?.let { ok -> Text(if (ok) "✓ 校验一致" else "✗ 校验不一致", color = if (ok) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
                     }
                 }

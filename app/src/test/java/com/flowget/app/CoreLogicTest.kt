@@ -13,11 +13,17 @@ import com.flowget.app.core.download.IntegrityChecker
 import com.flowget.app.core.download.ResumeCoordinator
 import com.flowget.app.core.download.TaskState
 import com.flowget.app.core.download.TaskStateMachine
+import com.flowget.app.core.network.BandwidthLimiter
+import com.flowget.app.core.network.NetworkType
+import com.flowget.app.core.network.RequestDecorator
 import com.flowget.app.core.network.RetryPolicy
+import com.flowget.app.core.player.PlayableRange
 import com.flowget.app.core.sniffer.DashParser
 import com.flowget.app.core.sniffer.HlsParser
 import com.flowget.app.data.db.ChunkEntity
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -272,6 +278,78 @@ class CoreLogicTest {
         assertEquals("https://example.com/dash/seg-v1-1.m4s", m.videoTracks[0].segmentUrls[0])
         assertEquals(60000L, DashParser.parseIsoDuration("PT1M"))
         assertEquals(3723000L, DashParser.parseIsoDuration("PT1H2M3S"))
+    }
+
+    @Test fun bandwidthLimiter_networkPolicyAndNoDeadlockForLargeChunk() = runBlocking {
+        val limiter = BandwidthLimiter()
+        limiter.setGlobalLimit(5000)
+        limiter.setNetworkPolicy(wifiBytesPerSec = 0, cellularBytesPerSec = 1000)
+        limiter.setCurrentNetwork(NetworkType.WIFI)
+        assertEquals(5000L, limiter.effectiveGlobalLimit())
+        limiter.setCurrentNetwork(NetworkType.CELLULAR)
+        assertEquals(1000L, limiter.effectiveGlobalLimit())
+        limiter.setCurrentNetwork(NetworkType.WIFI)
+        assertEquals(5000L, limiter.effectiveGlobalLimit())
+        limiter.setScheduleLimit(2000)
+        assertEquals(2000L, limiter.effectiveGlobalLimit())
+        limiter.setScheduleLimit(null)
+
+        // 请求字节数大于每秒限速时也必须能在有限时间内完成（旧实现会无限等待）
+        val fast = BandwidthLimiter()
+        fast.setGlobalLimit(100_000)
+        withTimeout(4_000) { fast.acquire("task", 120_000) }
+    }
+
+    @Test fun hlsParser_mediaSequenceAndMasterDrm() {
+        val media = """
+            #EXTM3U
+            #EXT-X-MEDIA-SEQUENCE:100
+            #EXT-X-TARGETDURATION:4
+            #EXTINF:4.0,
+            seg100.ts
+            #EXTINF:4.0,
+            seg101.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val r = HlsParser.parse(media, "https://example.com/v/index.m3u8")
+        assertTrue(r is FlowResult.Success)
+        val p = (r as FlowResult.Success).data
+        assertEquals(100, p.mediaSequence)
+        assertEquals(100, p.segments[0].index)
+        assertEquals(101, p.segments[1].index)
+
+        val master = """
+            #EXTM3U
+            #EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://drm"
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720
+            720p.m3u8
+        """.trimIndent()
+        val r2 = HlsParser.parse(master, "https://example.com/v/master.m3u8")
+        assertTrue(r2 is FlowResult.Success)
+        assertTrue((r2 as FlowResult.Success).data.drmProtected)
+    }
+
+    @Test fun requestDecorator_addsIdentityAndKeepsTaskHeaders() {
+        val req = RequestDecorator.decorate(
+            Request.Builder().url("https://example.com/file.bin").get(),
+            "https://example.com/file.bin",
+            mapOf("X-Test" to "v", "Accept-Encoding" to "identity"),
+            referer = "https://example.com/page",
+            cookie = "sid=1"
+        ).build()
+        assertEquals("identity", req.header("Accept-Encoding"))
+        assertEquals("v", req.header("X-Test"))
+        assertEquals("sid=1", req.header("Cookie"))
+        assertEquals("https://example.com/page", req.header("Referer"))
+    }
+
+    @Test fun playableRange_contiguousPrefixOnly() {
+        val chunks = listOf(
+            ChunkEntity("t", 0, 0, 100, 100, 0, "DONE"),
+            ChunkEntity("t", 1, 100, 200, 30, 0, "RUNNING"),
+            ChunkEntity("t", 2, 200, 300, 100, 0, "DONE")
+        )
+        assertEquals(130L, PlayableRange.contiguousEnd(chunks))
     }
 
     @Test fun dashParser_marksDrmProtected() {

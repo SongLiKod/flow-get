@@ -1,6 +1,9 @@
 package com.flowget.app.feature.settings
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +35,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,10 +51,15 @@ fun OnboardingScreen(vm: MainViewModel, onDone: () -> Unit) {
     var showAgreement by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showP2p by remember { mutableStateOf(false) }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(36.dp))
-            Icon(Icons.Default.Download, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+            Image(
+                painter = painterResource(com.flowget.app.R.drawable.ic_flowget),
+                contentDescription = "汇流 Flowget",
+                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
+            )
             Spacer(Modifier.height(12.dp))
             Text("汇流 Flowget", fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text("找得到、下得快、断得续、看得成", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
@@ -91,6 +102,7 @@ fun OnboardingScreen(vm: MainViewModel, onDone: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Text("纯本地应用 · 无账号 · 无广告 · 无第三方追踪 SDK", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
     }
     if (showAgreement) LegalDialog("用户协议", LegalTexts.userAgreement, { showAgreement = false })
     if (showPrivacy) LegalDialog("隐私政策", LegalTexts.privacyPolicy, { showPrivacy = false })

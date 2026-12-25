@@ -77,9 +77,13 @@ class MediaSniffer {
         if (cleanUrl.isBlank() || cleanUrl.startsWith("data:", true) || cleanUrl.startsWith("blob:", true)) return null
         if (isTracker(cleanUrl)) return null
         val kind = classify(cleanUrl, mimeType) ?: return null
+        // 只保留对媒体访问必要的头部，避免把 WebView 的 Accept-Encoding/Range 等带入 OkHttp 破坏解析
+        val safeHeaders = headers.filterKeys { key ->
+            key.lowercase() in setOf("cookie", "referer", "user-agent", "origin", "authorization")
+        }
         val candidate = MediaCandidate(
             url = cleanUrl, kind = kind, mimeType = mimeType.orEmpty(),
-            title = guessTitle(cleanUrl, pageUrl), pageUrl = pageUrl, headers = headers
+            title = guessTitle(cleanUrl, pageUrl), pageUrl = pageUrl, headers = safeHeaders
         )
         addCandidate(candidate)
         return candidate
@@ -164,14 +168,15 @@ class MediaSniffer {
 
 /** 嗅探结果 → 可下载计划（清晰度聚合/大小预估/轨道清单/DRM 判定）。 */
 class MediaResolver {
-    private val client: OkHttpClient = HttpClientFactory.create(connectTimeoutSec = 12, readTimeoutSec = 20)
+    private val client: OkHttpClient get() = HttpClientFactory.forDownload()
 
     suspend fun resolve(candidate: MediaCandidate): ResolvedMedia = withContext(Dispatchers.IO) {
         try {
             when (candidate.kind) {
                 MediaKind.HLS -> resolveHls(candidate)
                 MediaKind.DASH -> resolveDash(candidate)
-                MediaKind.IMAGE, MediaKind.BLOB -> ResolvedMedia(candidate.url, candidate.title, "DIRECT", emptyList(), error = "Blob/图片不通过媒体解析下载")
+                MediaKind.BLOB -> ResolvedMedia(candidate.url, candidate.title, "DIRECT", emptyList(), error = "Blob 媒体需使用录制兜底")
+                MediaKind.IMAGE -> resolveDirect(candidate)
                 else -> resolveDirect(candidate)
             }
         } catch (e: Exception) {
@@ -193,6 +198,9 @@ class MediaResolver {
         val parsed = HlsParser.parse(text, candidate.url)
         if (parsed is FlowResult.Failure) return ResolvedMedia(candidate.url, candidate.title, "HLS", emptyList(), headers = candidate.headers, error = parsed.detail ?: "HLS 解析失败")
         val playlist = (parsed as FlowResult.Success).data
+        if (playlist.drmProtected) {
+            return ResolvedMedia(candidate.url, candidate.title, "HLS", emptyList(), drmProtected = true, headers = candidate.headers, error = "DRM/受保护流不可下载（${playlist.encryption}）")
+        }
         if (playlist.isMaster) {
             val qualities = playlist.variants.mapIndexed { idx, v ->
                 var duration = 0.0
@@ -218,7 +226,7 @@ class MediaResolver {
             return ResolvedMedia(
                 sourceUrl = candidate.url, title = candidate.title, type = "HLS", qualities = qualities,
                 subtitles = playlist.subtitles, audioTracks = playlist.audioTracks,
-                drmProtected = false, headers = candidate.headers
+                drmProtected = playlist.drmProtected, headers = candidate.headers
             )
         } else {
             if (playlist.drmProtected) {

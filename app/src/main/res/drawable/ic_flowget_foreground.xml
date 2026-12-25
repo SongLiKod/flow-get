@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 自适应图标安全区：主体位于中心 66x66 范围内，圆形与方形裁切均可识别 -->
+    <path android:fillColor="#FFFFFF" android:pathData="M28,34h52v9h-52z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M28,49.5h36v9h-36z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M28,65h24v9h-24z" />
+    <path android:fillColor="#4FC3F7" android:pathData="M70,49.5l11,7.5l-11,7.5z" />
+</vector>

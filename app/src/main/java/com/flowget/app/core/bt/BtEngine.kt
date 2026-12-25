@@ -379,15 +379,20 @@ class BtEngine(
         if (deleteFiles) {
             try {
                 val task = db.taskDao().getById(taskId)
+                val savedTorrent = File(torrentDir(), "$taskId.torrent")
                 task?.let { t ->
-                    val dir = storage.resolveDir(t.dir, null, false)
-                    val info = torrentFiles[taskId]?.let { f -> try { TorrentInfo(f) } catch (_: Throwable) { null } }
-                    if (info != null) {
-                        val name = info.name()
-                        if (name.isNotBlank()) File(dir, name).deleteRecursively()
+                    val dir = storage.resolveDir(t.dir, null, false).canonicalFile
+                    val info = if (savedTorrent.exists()) {
+                        try { TorrentInfo(savedTorrent) } catch (_: Throwable) { null }
+                    } else null
+                    val targetName = info?.name()?.takeIf { it.isNotBlank() } ?: t.name
+                    if (targetName.isNotBlank()) {
+                        val target = File(dir, targetName).canonicalFile
+                        if (target.path.startsWith(dir.path + File.separator)) target.deleteRecursively()
                     }
                 }
-            } catch (_: Throwable) { }
+                if (savedTorrent.exists()) savedTorrent.delete()
+            } catch (t: Throwable) { FLog.w("BT", "delete files failed: ${t.message}") }
         }
         handle?.let { try { it.pause() } catch (_: Throwable) { } }
         torrentFiles.remove(taskId)?.let { if (deleteFiles) it.delete() }

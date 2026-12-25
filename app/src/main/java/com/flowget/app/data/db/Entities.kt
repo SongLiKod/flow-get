@@ -224,7 +224,7 @@ data class ScheduleRuleEntity(
     val action: String, // START / PAUSE / LIMIT
     val speedBytes: Long = 0,
     val enabled: Boolean = true,
-    val daysMask: Int = 0x7F,
+    val daysMask: Int = 0xFE,
     val createdAt: Long = System.currentTimeMillis()
 )
 

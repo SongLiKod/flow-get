@@ -152,6 +152,14 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
     var timePreset by remember { mutableStateOf(0) }
     var sortBy by remember { mutableStateOf("RELEVANCE") }
 
+    fun currentFilter(): SearchFilter = SearchFilter(
+        fileTypes = if (fileType == "ALL") emptySet() else setOf(fileType),
+        minSize = when (sizePreset) { "S" -> 100L * 1024 * 1024; "M" -> 1024L * 1024 * 1024; else -> 0 },
+        maxSize = when (sizePreset) { "S" -> 100L * 1024 * 1024; "M" -> 0; else -> 0 },
+        timeWithinDays = timePreset,
+        sortBy = sortBy
+    )
+
     fun runSearch(keyword: String) {
         val q = keyword.trim()
         if (q.isBlank()) return
@@ -159,14 +167,8 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
         scope.launch {
             searching = true; error = null
             vm.container.searchManager.addHistory(q)
-            val filter = SearchFilter(
-                fileTypes = if (fileType == "ALL") emptySet() else setOf(fileType),
-                minSize = when (sizePreset) { "S" -> 100L * 1024 * 1024; "M" -> 1024L * 1024 * 1024; else -> 0 },
-                maxSize = when (sizePreset) { "S" -> 100L * 1024 * 1024; "M" -> 0; else -> 0 },
-                timeWithinDays = timePreset,
-                sortBy = sortBy
-            )
-            try { response = vm.container.searchAggregator.search(q, 1, filter) } catch (t: Throwable) { error = t.message ?: "搜索失败" }
+            // 聚合阶段不裁剪，保留完整结果；界面筛选/排序实时在本地应用，切换条件无需重新联网
+            try { response = vm.container.searchAggregator.search(q, 1, SearchFilter()) } catch (t: Throwable) { error = t.message ?: "搜索失败" }
             searching = false
         }
     }
@@ -212,7 +214,7 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("ANY" to "任意大小", "S" to "<100MB", "M" to "≥1GB").forEach { (k, label) -> SelectChip(label, sizePreset == k) { sizePreset = k } }
             listOf(0 to "不限时间", 7 to "7天内", 30 to "30天内").forEach { (k, label) -> SelectChip(label, timePreset == k) { timePreset = k } }
-            listOf("RELEVANCE" to "相关度", "SIZE" to "大小", "SEEDS" to "做种数").forEach { (k, label) -> SelectChip("排序:$label", sortBy == k) { sortBy = k; if (query.isNotBlank()) runSearch(query) } }
+            listOf("RELEVANCE" to "相关度", "SIZE" to "大小", "SEEDS" to "做种数").forEach { (k, label) -> SelectChip("排序:$label", sortBy == k) { sortBy = k } }
         }
         if (searching) {
             LinearProgressRow("正在全网搜索（内置网页搜索含结果页深度抓取 + ${sources.count { it.enabled }} 个自定义源）…")
@@ -228,12 +230,15 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
         val resp = response
         if (resp != null) {
             Spacer(Modifier.height(8.dp))
-            Text("找到 ${resp.items.filter { typeFilter.isEmpty() || it.type in typeFilter }.size} 条结果 · 用时 ${resp.elapsedMs}ms", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val ranked = remember(resp, fileType, sizePreset, timePreset, sortBy, query) {
+                vm.container.searchAggregator.rank(resp.items, query, currentFilter())
+            }
+            val filtered = ranked.filter { typeFilter.isEmpty() || it.type in typeFilter }
+            Text("找到 ${filtered.size} 条结果 · 用时 ${resp.elapsedMs}ms", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (resp.errors.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 InfoBanner("部分来源失败（不影响其他结果）：\n" + resp.errors.entries.joinToString("\n") { "${it.key}：${it.value}" }, warning = true)
             }
-            val filtered = resp.items.filter { typeFilter.isEmpty() || it.type in typeFilter }
             if (filtered.isEmpty() && !searching) {
                 Spacer(Modifier.height(16.dp))
                 val looksExactCode = Regex("""^[A-Za-z]{2,12}[-_ ]?\d{2,8}(?:[-_ ]\d{2,6})?$""").matches(query.trim())

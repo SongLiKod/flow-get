@@ -46,7 +46,7 @@ class ScreenRecordService : Service() {
     private fun startRecording(intent: Intent) {
         NotificationChannels.ensure(this)
         val notification = NotificationCompat.Builder(this, NotificationChannels.RECORD_CHANNEL)
-            .setSmallIcon(R.drawable.ic_flowget)
+            .setSmallIcon(R.drawable.ic_stat_flowget)
             .setContentTitle("正在录制兜底")
             .setContentText("边播边录中，点击通知栏停止可保存视频")
             .setOngoing(true)
@@ -54,7 +54,7 @@ class ScreenRecordService : Service() {
         val stopIntent = Intent(this, ScreenRecordService::class.java).apply { action = ACTION_STOP }
         val stopPending = android.app.PendingIntent.getService(this, 9, stopIntent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(this, NotificationChannels.RECORD_CHANNEL)
-            .setSmallIcon(R.drawable.ic_flowget)
+            .setSmallIcon(R.drawable.ic_stat_flowget)
             .setContentTitle("正在录制兜底")
             .setContentText("质量取决于当前播放缓冲；点击停止并保存")
             .setOngoing(true)
@@ -73,7 +73,14 @@ class ScreenRecordService : Service() {
         if (data == null) { FLog.w("RECORD", "no projection data"); stopSelf(); return }
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projection = manager.getMediaProjection(resultCode, data)
+            val mp = manager.getMediaProjection(resultCode, data)
+            projection = mp
+            // Android 14+ 要求在 createVirtualDisplay 之前注册 MediaProjection 回调
+            try {
+                mp.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() { if (recorder != null) stopRecording() }
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+            } catch (t: Throwable) { FLog.w("RECORD", "register callback failed: ${t.message}") }
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)
@@ -122,7 +129,7 @@ class ScreenRecordService : Service() {
                 FLog.i("RECORD", "saved ${file.absolutePath} duration=${System.currentTimeMillis() - startedAt}ms")
                 try {
                     val notification = NotificationCompat.Builder(this, NotificationChannels.RESULT_CHANNEL)
-                        .setSmallIcon(R.drawable.ic_flowget)
+                        .setSmallIcon(R.drawable.ic_stat_flowget)
                         .setContentTitle("录制已保存")
                         .setContentText(file.name)
                         .setAutoCancel(true)

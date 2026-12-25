@@ -43,6 +43,12 @@ class NetworkMonitor(context: Context) {
         } catch (_: Throwable) { NetworkType.NONE }
     }
 
+    fun refresh(): NetworkType {
+        val current = readCurrent()
+        _state.value = current
+        return current
+    }
+
     fun isConnected(): Boolean = _state.value != NetworkType.NONE
     fun isWifi(): Boolean = _state.value == NetworkType.WIFI || _state.value == NetworkType.ETHERNET
 }
