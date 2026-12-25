@@ -43,13 +43,14 @@ object ChunkPlanner {
         return if (list.isEmpty()) listOf(ChunkEntity(taskId, 0, 0, 0, 0, 0, "DONE")) else list
     }
 
-    /** 可播放媒体分片调度顺序：头部 1 片 + 尾部 2 片优先（MP4 moov 常位于末尾），其余按索引顺序。 */
+    /** 可播放媒体分片调度顺序：头部 1 片 + 尾部最多 8 片优先（MP4 moov 常位于末尾且可能较大），其余按索引顺序。 */
     fun orderForPlayback(chunks: List<ChunkEntity>): List<ChunkEntity> {
-        if (chunks.size <= 2) return chunks
+        if (chunks.size <= 1) return chunks
+        val tailCount = minOf(8, chunks.size - 1)
         val head = chunks.first()
-        val tailTwo = chunks.takeLast(2).reversed()
-        val middle = chunks.subList(1, chunks.size - 2)
-        return listOf(head) + tailTwo + middle
+        val tail = chunks.takeLast(tailCount).reversed()
+        val middle = chunks.subList(1, chunks.size - tailCount)
+        return listOf(head) + tail + middle
     }
 
     fun chunkSizeFor(totalSize: Long, threads: Int): Long {

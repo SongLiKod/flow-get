@@ -6,13 +6,19 @@
 | 检查项 | 命令 | 结果 |
 |---|---|---|
 | Kotlin 编译 | `./gradlew :app:compileDebugKotlin` | 通过 |
-| 单元测试（26 项） | `./gradlew :app:testDebugUnitTest` | 通过（26/26） |
+| 单元测试（28 项） | `./gradlew :app:testDebugUnitTest` | 通过（28/28） |
 | Debug APK | `./gradlew :app:assembleDebug` | 通过（app-debug.apk，含 arm64-v8a/armeabi-v7a/x86_64 libtorrent4j.so） |
 | Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（签名 APK 输出到 `dist/`，版本号取自 `version.properties`） |
 | 原生库/资产检查 | `unzip -l app-*.apk` | 3 个 ABI 的 libtorrent4j.so、assets/adapters 配置、assets/legal 均包含 |
 | Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode/versionName 取自 version.properties、minSdk 26、targetSdk 35；服务/接收器/FileProvider 已声明 |
 
 **说明：**本环境无 Android 模拟器/实体设备，未执行仪器/UI 自动化测试；已执行编译、JVM 单测、APK 构建与 Manifest/APK 结构检查。
+
+## 0.7 v1.2.2 非 faststart MP4 起播修复（2026-12-25）
+- 复核问题：下载到 50% 时边下边播一直显示“正在准备播放…”，不再报容器错误。
+- 根因：多数 MP4 的 `moov` 位于文件末尾；Media3 `Mp4Extractor` 解析时通过 `skipFully` 顺序读取整个 mdat 才能到达 moov，即使代理支持尾部 Range，解析器也不会直接跳到尾部；旧代理流式等待使播放器一直处于缓冲准备态。
+- 修复：新增 `core/player/Mp4FastStart.kt`，在头部与尾部 moov 均下载后生成虚拟快速启动映射 `[ftyp][patched moov][mdat]`，递归修正 moov 中 `stco/co64` 采样偏移；本地代理按虚拟布局映射 Range/已下载区间，播放器立即可解析 moov 并播放已下载 mdat 前缀。媒体分片尾部优先范围扩大到最多 8 片；BT 预览为首部 8 个 piece 设置最高优先级与 deadline。
+- 验证：新增 `Mp4FastStartTest` 2 项单测（虚拟布局/偏移修正/读取、faststart 与 moov 未就绪跳过），全套 28 项 JVM 单测通过；真机回归待执行。
 
 ## 0.8 v1.2.1 边下边播容器解析失败修复（2026-12-25）
 - 复核问题：下载进度 20% 时点击边下边播出现 `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED: Source error`。
@@ -72,7 +78,7 @@
 ## 2. 需求覆盖统计
 - FR 需求条目：81 条均有对应代码路径；设备/网络/站点依赖项以第 1.1 节“仍需真机验证”为准，不宣称已在本环境全部实测通过
 - DEV 开发功能条目：144 项均有对应实现文件与入口；工程采用单模块 + AppContainer 手工装配，等价覆盖文档模块职责
-- 单测：26 项通过（解析器/状态机/分片/流媒体小分片与头尾顺序/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识）
+- 单测：28 项通过（解析器/状态机/分片/流媒体小分片与头尾顺序/MP4 虚拟快速启动映射/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识）
 - 合规：DRM 不破解、网盘访问边界、无广告/追踪 SDK、首启版权与隐私同意；搜索默认启用内置公开网页检索，不预装资源站点
 - 安全修正：下载/探测强制 identity 编码；签名口令不再硬编码在构建脚本；存储与日志脱敏规则保持不变
 ## 3. FR 需求逐条实现映射

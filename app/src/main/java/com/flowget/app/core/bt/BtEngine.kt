@@ -391,6 +391,24 @@ class BtEngine(
         try {
             handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD, TorrentFlags.SEQUENTIAL_DOWNLOAD)
         } catch (t: Throwable) { FLog.w("BT", "enable sequential failed: ${t.message}") }
+        // 把选中媒体文件开头若干分片设为最高优先级并加截止时间，尽快补齐可播前缀
+        try {
+            val info = torrentInfos[taskId] ?: return
+            val files = db.btDao().getFiles(taskId)
+            val target = files.filter { it.selected }.maxByOrNull { it.size } ?: return
+            val fs = info.files()
+            if (target.fileIndex < 0 || target.fileIndex >= fs.numFiles()) return
+            val first = fs.pieceIndexAtFile(target.fileIndex)
+            val last = fs.lastPieceIndexAtFile(target.fileIndex)
+            if (first < 0) return
+            val end = minOf(last, first + 7)
+            for (p in first..end) {
+                try {
+                    handle.piecePriority(p, Priority.TOP_PRIORITY)
+                    handle.setPieceDeadline(p, 1000)
+                } catch (_: Throwable) { }
+            }
+        } catch (t: Throwable) { FLog.w("BT", "preview priority failed: ${t.message}") }
     }
 
     private fun determineOutputPath(info: TorrentInfo, saveDir: File, files: List<BtFileEntity>): String {

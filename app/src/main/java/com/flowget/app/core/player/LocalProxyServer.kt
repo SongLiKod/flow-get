@@ -231,10 +231,19 @@ class LocalProxyServer(
             val end = if (rangeHeader == null) src.totalLength - 1 else endRaw.coerceIn(start, src.totalLength - 1)
             if (start < 0 || start >= src.totalLength) { sendError(socket, 416, "Range Not Satisfiable"); return }
 
-            // 等待请求起点所在区间可读（下载进行中允许短暂等待新分片写入）
             var ranges = availableRanges(taskId, src)
+            // 非 faststart MP4：头部与尾部 moov 已下载时，构造虚拟快速启动流（moov 前置 + stco/co64 偏移修正）
+            var virtualMap: Mp4FastStart.VirtualMap? = null
+            if (task.status != TaskState.COMPLETED.name && task.typeEnum() != TaskType.BT && looksLikeMp4(task.name, src.mime)) {
+                virtualMap = Mp4FastStart.build(src.file, ranges, src.totalLength)
+            }
+            fun effectiveRanges(orig: List<LongRange>): List<LongRange> =
+                virtualMap?.mapRanges(orig) ?: orig
+
+            // 等待请求起点所在区间可读（下载进行中允许短暂等待新分片写入）
+            var effRanges = effectiveRanges(ranges)
             val waitBegin = System.currentTimeMillis()
-            while (contiguousEndFrom(ranges, start) <= start) {
+            while (contiguousEndFrom(effRanges, start) <= start) {
                 val nowTask = db.taskDao().getById(taskId)
                 if (nowTask == null || nowTask.status == TaskState.DELETED.name || nowTask.status == TaskState.FAILED.name) {
                     sendError(socket, 503, "Not Downloaded Yet"); return
@@ -244,6 +253,7 @@ class LocalProxyServer(
                 }
                 delay(150)
                 ranges = availableRanges(taskId, src)
+                effRanges = effectiveRanges(ranges)
             }
 
             val length = end - start + 1
@@ -267,18 +277,20 @@ class LocalProxyServer(
             var raf: RandomAccessFile? = null
             try {
                 raf = RandomAccessFile(src.file, "r")
-                raf.seek(start)
+                val map = virtualMap
+                if (map == null) raf.seek(start)
                 var pos = start
                 val buf = ByteArray(64 * 1024)
                 var lastDataAt = System.currentTimeMillis()
                 var lastRangeCheck = 0L
-                var availableEnd = contiguousEndFrom(ranges, pos)
+                var availableEnd = contiguousEndFrom(effRanges, pos)
                 while (pos <= end && running.get() && scope.isActive) {
                     val now = System.currentTimeMillis()
                     if (pos >= availableEnd || now - lastRangeCheck > 250) {
                         lastRangeCheck = now
                         ranges = availableRanges(taskId, src)
-                        availableEnd = contiguousEndFrom(ranges, pos)
+                        effRanges = effectiveRanges(ranges)
+                        availableEnd = contiguousEndFrom(effRanges, pos)
                     }
                     if (pos >= availableEnd) {
                         val nowTask = db.taskDao().getById(taskId)
@@ -294,7 +306,8 @@ class LocalProxyServer(
                     }
                     val toSend = minOf(availableEnd - pos, (end - pos + 1), buf.size.toLong()).toInt()
                     if (toSend <= 0) { delay(80); continue }
-                    val n = try { raf.read(buf, 0, toSend) } catch (_: Throwable) { -1 }
+                    val n = if (map != null) map.read(raf, pos, buf, toSend)
+                    else try { raf.read(buf, 0, toSend) } catch (_: Throwable) { -1 }
                     if (n <= 0) break
                     output.write(buf, 0, n)
                     output.flush()
@@ -309,6 +322,13 @@ class LocalProxyServer(
         } finally {
             try { socket.close() } catch (_: Throwable) { }
         }
+    }
+
+    private fun looksLikeMp4(name: String, mime: String): Boolean {
+        val m = mime.lowercase()
+        if (m.contains("mp4") || m.contains("quicktime")) return true
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("mp4", "m4v", "mov")
     }
 
     private suspend fun availableRanges(taskId: String, src: ResolvedSource): List<LongRange> {
