@@ -39,8 +39,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.flowget.app.feature.common.FlowSlider
 import com.flowget.app.ui.theme.FlowTokens
 import kotlin.math.abs
 
@@ -257,7 +256,7 @@ fun PlayerSettingsSheet(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("画面缩放", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
-                                Text("${"%.2f".format(zoom)}x", color = FlowTokens.CyanSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                SheetValueBadge("${"%.2f".format(zoom)}x")
                             }
                             SheetSlider(value = zoom, onValueChange = onZoomChange, range = 1f..2.5f)
                             Spacer(Modifier.height(4.dp))
@@ -291,7 +290,7 @@ fun PlayerSettingsSheet(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("字幕字号", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
-                                Text("${"%.1f".format(localSubtitleSize)}x", color = FlowTokens.CyanSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                SheetValueBadge("${"%.1f".format(localSubtitleSize)}x")
                             }
                             SheetSlider(
                                 value = localSubtitleSize,
@@ -301,7 +300,7 @@ fun PlayerSettingsSheet(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("字幕位置", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
-                                Text("${localSubtitlePosition}%", color = FlowTokens.CyanSoft, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                SheetValueBadge("${localSubtitlePosition}%")
                             }
                             SheetSlider(
                                 value = localSubtitlePosition.toFloat(),
@@ -571,18 +570,26 @@ private fun SheetSlider(
     onValueChange: (Float) -> Unit,
     range: ClosedFloatingPointRange<Float>
 ) {
-    Slider(
-        value = value.coerceIn(range.start, range.endInclusive),
+    FlowSlider(
+        value = value,
         onValueChange = onValueChange,
-        valueRange = range,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-        colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = FlowTokens.Cyan,
-            inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-            activeTickColor = Color.Transparent,
-            inactiveTickColor = Color.Transparent
-        )
+        range = range,
+        inactiveColor = Color.White.copy(alpha = 0.16f)
+    )
+}
+
+@Composable
+private fun SheetValueBadge(text: String) {
+    Text(
+        text,
+        color = FlowTokens.CyanSoft,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(FlowTokens.Cyan.copy(alpha = 0.12f))
+            .border(1.dp, FlowTokens.Cyan.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 3.dp)
     )
 }
 

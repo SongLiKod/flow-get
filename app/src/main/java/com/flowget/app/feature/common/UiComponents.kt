@@ -562,26 +562,28 @@ fun SettingSliderRow(
             )
         }
         Spacer(Modifier.height(2.dp))
-        FlowSettingSlider(value = value, onValueChange = onChange, range = range, steps = steps)
+        FlowSlider(value = value, onValueChange = onChange, range = range, steps = steps)
     }
 }
 
 /** 汇流自绘滑杆：渐变轨道、放大滑块与离散刻度吸附，替代默认 Material Slider。 */
 @Composable
-private fun FlowSettingSlider(
+fun FlowSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     range: ClosedFloatingPointRange<Float>,
-    steps: Int = 0
+    steps: Int = 0,
+    inactiveColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    modifier: Modifier = Modifier
 ) {
     val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
     val coerced = value.coerceIn(range.start, range.endInclusive)
     val fraction = ((coerced - range.start) / span).coerceIn(0f, 1f)
     var dragging by remember { mutableStateOf(false) }
     val latestOnChange = rememberUpdatedState(onValueChange)
-    val inactive = MaterialTheme.colorScheme.surfaceVariant
+    val inactive = inactiveColor
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(40.dp)
             .pointerInput(range.start, range.endInclusive, steps) {
