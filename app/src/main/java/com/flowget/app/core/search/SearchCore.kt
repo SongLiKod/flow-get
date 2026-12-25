@@ -1,5 +1,8 @@
 package com.flowget.app.core.search
 
+import com.flowget.app.core.api.ApiCategories
+import com.flowget.app.core.api.ApiConfigRepository
+import com.flowget.app.core.api.ApiHttp
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FLog
 import com.flowget.app.core.common.FlowResult
@@ -28,6 +31,35 @@ import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.net.URLEncoder
+
+/** 解析搜索/索引 API 模板；未配置时回退内置默认 URL。 */
+fun resolveSearchEndpoint(
+    endpoints: Map<String, String>,
+    provider: String,
+    fallback: String,
+    query: String,
+    page: Int
+): String {
+    val key = provider.lowercase()
+    if (!endpoints.containsKey(key)) return fallback
+    val template = endpoints[key].orEmpty()
+    if (template.isBlank()) return ""
+    val safePage = page.coerceAtLeast(1)
+    val start = (safePage - 1) * 10
+    return ApiHttp.render(
+        template,
+        mapOf(
+            "query" to query,
+            "keyword" to query,
+            "page" to safePage.toString(),
+            "page0" to (safePage - 1).toString(),
+            "start" to start.toString(),
+            "first" to (start + 1).toString(),
+            "pn" to safePage.toString(),
+            "num" to "20"
+        )
+    )
+}
 
 enum class SourceType { WEB, BT, CLOUD, MEDIA }
 enum class ResultType(val label: String) { DIRECT("直链"), BT("BT/磁力"), MEDIA("网页媒体"), CLOUD("网盘分享"), WEB("网页") }
@@ -349,7 +381,8 @@ class ConfigurableSearchSource(
 class BuiltinWebSearchSource(
     private val engine: String = "bing",
     private val keyword: String = "",
-    private val deep: Boolean = false
+    private val deep: Boolean = false,
+    private val endpoints: Map<String, String> = emptyMap()
 ) : SearchSource {
     override val id: String = "builtin_web_search"
     override val type: SourceType = SourceType.WEB
@@ -509,13 +542,15 @@ class BuiltinWebSearchSource(
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val start = ((page - 1).coerceAtLeast(0)) * 10
         val e = eng.lowercase().ifBlank { "bing" }
-        val url = when (e) {
+        val fallbackUrl = when (e) {
             "baidu" -> "https://www.baidu.com/s?wd=$encoded&pn=$start&rn=20"
             "google" -> "https://www.google.com/search?q=$encoded&num=20&start=$start"
             "duckduckgo" -> "https://html.duckduckgo.com/html/?q=$encoded&s=$start"
             "so" -> SoSearchParser.searchUrl(query, page)
             else -> "https://www.bing.com/search?q=$encoded&first=${start + 1}&count=20"
         }
+        val url = resolveSearchEndpoint(endpoints, e, fallbackUrl, query, page)
+        if (url.isBlank()) return@withContext emptyList()
         val html = if (e == "so") SoSearchLimiter.limited { fetchHtml(url) } else fetchHtml(url)
         val results = when (e) {
             "baidu" -> parseBaidu(html, url)
@@ -566,7 +601,9 @@ class BuiltinWebSearchSource(
     private fun fetchBingRss(query: String, page: Int): List<PageResult> {
         return try {
             val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-            val url = "https://www.bing.com/search?format=rss&q=$encoded&first=${(page - 1).coerceAtLeast(0) * 10 + 1}"
+            val fallback = "https://www.bing.com/search?format=rss&q=$encoded&first=${(page - 1).coerceAtLeast(0) * 10 + 1}"
+            val url = resolveSearchEndpoint(endpoints, "bing_rss", fallback, query, page)
+            if (url.isBlank()) return emptyList()
             val xml = fetchHtml(url)
             val list = mutableListOf<PageResult>()
             Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL).findAll(xml).forEach { m ->
@@ -920,7 +957,18 @@ class BuiltinWebSearchSource(
 }
 
 /** 并发聚合与超时：多源并发、单源超时 8s、部分失败不影响整体；去重、排序、分组。 */
-class SearchAggregator(private val db: AppDatabase, private val settingsRepo: SettingsRepository? = null) {
+class SearchAggregator(
+    private val db: AppDatabase,
+    private val settingsRepo: SettingsRepository? = null,
+    private val apiConfigRepo: ApiConfigRepository? = null
+) {
+    private suspend fun searchEndpoints(): Map<String, String> {
+        val apis = try { apiConfigRepo?.listAll().orEmpty() } catch (_: Throwable) { emptyList() }
+        return apis.filter {
+            it.method != "PAGE" && it.provider.isNotBlank() &&
+                (it.category == ApiCategories.ENGINE || it.category == ApiCategories.INDEX)
+        }.associate { it.provider.lowercase() to if (it.enabled) it.endpointTemplate else "" }
+    }
     fun buildSource(entity: SearchSourceEntity): SearchSource {
         val type = try { SourceType.valueOf(entity.type) } catch (_: Throwable) { SourceType.WEB }
         return ConfigurableSearchSource(entity.id, type, entity.name, entity.configJson)
@@ -938,11 +986,12 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
         val snapshot = try { settingsRepo?.snapshot() } catch (_: Throwable) { null }
         val engine = snapshot?.searchEngine ?: "bing"
         val disabled = snapshot?.disabledBuiltinSources ?: emptySet()
+        val endpoints = searchEndpoints()
         val builtinSources = buildList {
-            if (BuiltinSourceCatalog.web.id !in disabled) add(BuiltinWebSearchSource(engine, keyword, deep))
-            if (BuiltinSourceCatalog.netdisk.id !in disabled) add(BuiltinNetdiskSearchSource(keyword, deep))
+            if (BuiltinSourceCatalog.web.id !in disabled) add(BuiltinWebSearchSource(engine, keyword, deep, endpoints))
+            if (BuiltinSourceCatalog.netdisk.id !in disabled) add(BuiltinNetdiskSearchSource(keyword, deep, endpoints))
             val enabledBt = BuiltinSourceCatalog.btProviders.map { it.id }.filter { it !in disabled }.toSet()
-            if (enabledBt.isNotEmpty()) add(BuiltinBtIndexSource(keyword, enabledBt, deep))
+            if (enabledBt.isNotEmpty()) add(BuiltinBtIndexSource(keyword, enabledBt, deep, endpoints))
         }
         val userSources = db.searchDao().getEnabledSources().map { buildSource(it) }
         val sources = builtinSources + userSources
@@ -1032,11 +1081,12 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
     suspend fun checkBuiltinSources(keyword: String = "流浪地球"): Map<String, SourceCheckResult> {
         val q = keyword.trim().ifBlank { "流浪地球" }
         val engine = try { settingsRepo?.snapshot()?.searchEngine ?: "bing" } catch (_: Throwable) { "bing" }
+        val endpoints = searchEndpoints()
         val specs: List<Pair<String, () -> SearchSource>> = buildList {
-            add(BuiltinSourceCatalog.web.id to { BuiltinWebSearchSource(engine, q, false) })
-            add(BuiltinSourceCatalog.netdisk.id to { BuiltinNetdiskSearchSource(q, false) })
+            add(BuiltinSourceCatalog.web.id to { BuiltinWebSearchSource(engine, q, false, endpoints) })
+            add(BuiltinSourceCatalog.netdisk.id to { BuiltinNetdiskSearchSource(q, false, endpoints) })
             BuiltinSourceCatalog.btProviders.forEach { info ->
-                add(info.id to { BuiltinBtIndexSource(q, setOf(info.id), false) })
+                add(info.id to { BuiltinBtIndexSource(q, setOf(info.id), false, endpoints) })
             }
         }
         return coroutineScope {

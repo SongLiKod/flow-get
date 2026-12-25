@@ -2,6 +2,10 @@ package com.flowget.app.core.netdisk
 
 import android.content.Context
 import android.util.Base64
+import com.flowget.app.core.api.ApiCategories
+import com.flowget.app.core.api.ApiConfig
+import com.flowget.app.core.api.ApiConfigRepository
+import com.flowget.app.core.api.ApiHttp
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FLog
 import com.flowget.app.core.common.FlowResult
@@ -10,6 +14,7 @@ import com.flowget.app.core.network.RequestDecorator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
@@ -144,8 +149,11 @@ class NetdiskAuthStore(context: Context) {
     }
 }
 
-/** 网盘文件列表与接管：仅在用户授权登录态下读取公开分享；不破解提取码、加密与限流限制。 */
-class NetdiskService(private val authStore: NetdiskAuthStore) {
+/** 网盘文件列表与接管：优先使用 API 管理中配置的解析 API，失败后回退内置分享页解析；不破解提取码、加密与限流限制。 */
+class NetdiskService(
+    private val authStore: NetdiskAuthStore,
+    private val apiRepo: ApiConfigRepository? = null
+) {
     private val client get() = HttpClientFactory.shared()
 
     suspend fun parseShare(link: NetdiskLink, extractCodeInput: String? = null, cookieOverride: String? = null): NetdiskParseResult = withContext(Dispatchers.IO) {
@@ -168,13 +176,45 @@ class NetdiskService(private val authStore: NetdiskAuthStore) {
                 val sep = if (link.url.contains('?')) "&" else "?"
                 "${link.url}${sep}pwd=$code"
             } else link.url
+            val allApis = apiRepo?.listAll().orEmpty()
+            var lastApiError: String? = null
+            val netdiskApis = allApis.filter {
+                it.category == ApiCategories.NETDISK && it.enabled && it.method != "PAGE" && providerMatches(it, link.provider)
+            }.sortedWith(compareByDescending<ApiConfig> { it.provider.isNotBlank() && !it.provider.equals("ANY", true) }.thenBy { it.sortOrder }.thenBy { it.name })
+            for (api in netdiskApis) {
+                try {
+                    val response = ApiHttp.execute(
+                        api,
+                        mapOf(
+                            "url" to urlWithCode,
+                            "share_url" to link.url,
+                            "code" to code.orEmpty(),
+                            "pwd" to code.orEmpty(),
+                            "provider" to link.provider.name
+                        )
+                    )
+                    val parsed = parseApiPayload(link, response.body, code)
+                    if (parsed != null) return@withContext parsed
+                    lastApiError = "${api.name} 返回内容无法解析"
+                } catch (e: Exception) {
+                    lastApiError = "${api.name} 失败：${e.message ?: "网络错误"}"
+                }
+            }
+            val pageParserEnabled = apiRepo == null || allApis.firstOrNull { it.id == "builtin_netdisk_page" }?.enabled == true
+            if (!pageParserEnabled) {
+                return@withContext NetdiskParseResult(
+                    link,
+                    restrictedReason = lastApiError ?: "未启用网盘解析 API 或内置页面解析",
+                    officialFlowUrl = link.officialUrl
+                )
+            }
             val builder = Request.Builder().url(urlWithCode).get()
                 .header("User-Agent", HttpClientFactory.currentUserAgent())
                 .header("Referer", link.provider.loginUrl)
             if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
             val html = client.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext NetdiskParseResult(
-                    link, restrictedReason = "官方分享页返回 HTTP ${resp.code}，可能链接失效或需要登录",
+                    link, restrictedReason = "官方分享页返回 HTTP ${resp.code}，可能链接失效或需要登录" + (lastApiError?.let { "；API：$it" } ?: ""),
                     needLogin = resp.code == 401 || resp.code == 403, officialFlowUrl = link.officialUrl
                 )
                 resp.body?.string().orEmpty()
@@ -183,6 +223,85 @@ class NetdiskService(private val authStore: NetdiskAuthStore) {
         } catch (e: Exception) {
             NetdiskParseResult(link, restrictedReason = "解析失败：${e.message ?: "网络异常"}", officialFlowUrl = link.officialUrl)
         }
+    }
+
+    private fun providerMatches(api: ApiConfig, provider: NetdiskProvider): Boolean {
+        val p = api.provider.trim().uppercase()
+        return p.isBlank() || p == "ANY" || p == provider.name || p.equals(provider.displayName, true)
+    }
+
+    private fun parseApiPayload(link: NetdiskLink, body: String, code: String?): NetdiskParseResult? {
+        if (body.isBlank()) return null
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        if (root != null) {
+            val entries = mutableListOf<NetdiskEntry>()
+            fun firstNonBlank(vararg values: String): String = values.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            fun appendEntry(name: String, size: Long, isDir: Boolean, direct: String?, pickCode: String = "", id: String = "") {
+                val cleanName = name.trim()
+                if (cleanName.isBlank()) return
+                val cleanDirect = direct?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) || it.startsWith("magnet:", true) }
+                if (entries.none { it.name == cleanName && it.directUrl == cleanDirect }) {
+                    entries.add(NetdiskEntry(cleanName.take(200), size, isDir, cleanDirect, pickCode.takeIf { it.isNotBlank() }, id))
+                }
+            }
+            fun walkObject(obj: JSONObject, inArray: Boolean) {
+                val name = firstNonBlank(
+                    obj.optString("file_name"), obj.optString("server_filename"), obj.optString("filename"),
+                    obj.optString("name"), obj.optString("title")
+                )
+                val direct = firstNonBlank(
+                    obj.optString("direct_url"), obj.optString("directUrl"), obj.optString("download_url"),
+                    obj.optString("downloadUrl"), obj.optString("dlink"), obj.optString("url"),
+                    obj.optString("link"), obj.optString("magnet")
+                ).takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) || it.startsWith("magnet:", true) }
+                val size = obj.optLong("size", obj.optLong("file_size", obj.optLong("length", 0L)))
+                val isDir = obj.optBoolean("is_dir", obj.optBoolean("isdir", obj.optBoolean("isDir", obj.optBoolean("directory", false))))
+                val fileLike = obj.has("file_name") || obj.has("server_filename") || obj.has("filename") ||
+                    obj.has("file_size") || obj.has("is_dir") || obj.has("dlink") || obj.has("direct_url") || obj.has("download_url")
+                if (name.isNotBlank() && (inArray || fileLike)) {
+                    appendEntry(name, size, isDir, direct, obj.optString("pick_code"), obj.optString("id"))
+                }
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    when (val child = obj.opt(key)) {
+                        is JSONObject -> walkObject(child, false)
+                        is JSONArray -> for (i in 0 until child.length()) {
+                            when (val item = child.opt(i)) {
+                                is JSONObject -> walkObject(item, true)
+                                else -> { }
+                            }
+                        }
+                        else -> { }
+                    }
+                }
+            }
+            walkObject(root, false)
+            if (entries.isEmpty()) {
+                val single = firstNonBlank(
+                    root.optString("direct_url"), root.optString("download_url"), root.optString("downloadUrl"),
+                    root.optString("url"), root.optString("dlink")
+                ).takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) || it.startsWith("magnet:", true) }
+                if (single != null) {
+                    val name = firstNonBlank(root.optString("file_name"), root.optString("name"), root.optString("title")).ifBlank { link.shareId.ifBlank { "pan_file" } }
+                    appendEntry(name, root.optLong("size", 0L), false, single)
+                }
+            }
+            if (entries.isNotEmpty()) {
+                val hasDirect = entries.any { !it.directUrl.isNullOrBlank() }
+                val message = firstNonBlank(root.optString("message"), root.optString("msg"), root.optString("error"), root.optString("reason"))
+                return NetdiskParseResult(
+                    link = link,
+                    entries = entries.take(500),
+                    directLinksAvailable = hasDirect,
+                    restrictedReason = if (hasDirect) null else message.ifBlank { "API 已返回文件列表，但未返回可接管直链" },
+                    officialFlowUrl = link.officialUrl
+                )
+            }
+        }
+        val parsedHtml = parseHtmlOrJson(link, body, code)
+        if (parsedHtml.entries.isNotEmpty() || parsedHtml.directLinksAvailable) return parsedHtml
+        return null
     }
 
     private fun parseHtmlOrJson(link: NetdiskLink, html: String, code: String?): NetdiskParseResult {

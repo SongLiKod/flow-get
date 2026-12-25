@@ -5,6 +5,7 @@
   - `com.flowget.app.core.common`：FlowResult、ErrorCode、Formatters、FLog、Redactor、AppClock、FeatureFlags、IdGenerator
   - `core.network`：HttpClientFactory、RangeProbe、RequestDecorator、BandwidthLimiter、NetworkMonitor、RetryPolicy
   - `core.download`：ChunkPlanner、ResumeCoordinator、DownloadEngineImpl、DownloadService、FtpDownloader、BatchImporter、StorageGateway、ErrorClassifier、IntegrityChecker、ScheduleReceiver
+  - `core.api`：ApiConfig / ApiCategories / ApiConfigRepository / ApiHttp（统一 API 配置中心与模板渲染执行器）
   - `core.bt`：Bencode、TorrentParser、MagnetParser、BtEngine（libtorrent4j）、BtLinkValidator（磁力校验）、RssEngine
   - `core.sniffer`：MediaSniffer、MediaResolver、HlsParser、DashParser、ShortVideoParser/AdapterRegistry、AigcExtractor、MediaAggregator 逻辑
   - `core.media`：MediaDownloader（HLS/DASH 分片下载/合并/字幕/直播录制）、TsMerger、Muxer、AudioExtractor、SubtitleHandler、MediaProbe、MediaTypeResolver、ScreenRecordService

@@ -3,6 +3,7 @@ package com.flowget.app
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import com.flowget.app.core.api.ApiConfigRepository
 import com.flowget.app.core.bt.BtEngine
 import com.flowget.app.core.bt.BtLinkValidator
 import com.flowget.app.core.bt.RssEngine
@@ -49,6 +50,7 @@ class AppContainer(private val context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val db: AppDatabase = AppDatabase.get(context)
     val settingsRepo = SettingsRepository(context)
+    val apiConfigRepo = ApiConfigRepository(settingsRepo)
     @Volatile var settingsCache: AppSettings = AppSettings()
     val storage = StorageGateway(context)
     val limiter = BandwidthLimiter()
@@ -59,16 +61,16 @@ class AppContainer(private val context: Context) {
     val mediaDownloader = MediaDownloader(storage, settingsRepo, limiter)
     val rssEngine = RssEngine(db, engine)
     val searchManager = SearchSourceManager(db)
-    val searchAggregator = SearchAggregator(db, settingsRepo)
+    val searchAggregator = SearchAggregator(db, settingsRepo, apiConfigRepo)
     val proxyServer = LocalProxyServer(context, db, engine)
     val playbackHistory = PlaybackHistory(db)
     val vaultStore = VaultStore(context, db)
     val vaultMigrator = VaultMigrator(vaultStore)
     val netdiskAuthStore = NetdiskAuthStore(context)
-    val netdiskService = NetdiskService(netdiskAuthStore)
-    val imageSearchEngine = ImageSearchEngine(db, settingsRepo)
+    val netdiskService = NetdiskService(netdiskAuthStore, apiConfigRepo)
+    val imageSearchEngine = ImageSearchEngine(db, settingsRepo, apiConfigRepo)
     val castController = CastController()
-    val shortVideoParser = ShortVideoParser()
+    val shortVideoParser = ShortVideoParser(apiConfigRepo)
     val notifier = DownloadNotifier(context)
     val pendingAddLink = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pendingBrowserText = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -82,8 +84,12 @@ class AppContainer(private val context: Context) {
         engine.btHandler = btEngine
         wireEngineCallbacks()
         appScope.launch {
+            try { apiConfigRepo.ensureDefaults() } catch (t: Throwable) { FLog.w("APP", "api config seed failed: ${t.message}") }
+        }
+        appScope.launch {
             settingsRepo.settings.collect { s ->
                 settingsCache = s
+                apiConfigRepo.onSettings(s)
                 HttpClientFactory.configure(
                     userAgent = s.browserUserAgent.takeIf { it.isNotBlank() },
                     proxy = settingsRepo.proxyConfig(s)

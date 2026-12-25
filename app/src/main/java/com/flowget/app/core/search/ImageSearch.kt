@@ -3,6 +3,8 @@ package com.flowget.app.core.search
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import com.flowget.app.core.api.ApiCategories
+import com.flowget.app.core.api.ApiConfigRepository
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FLog
 import com.flowget.app.core.common.FlowResult
@@ -45,7 +47,8 @@ data class ImageSearchResponse(
 /** 以图搜源与视频片段溯源：感知哈希（dHash）本地比对 + 可选第三方/自建识图接口；不后台静默上传。 */
 class ImageSearchEngine(
     private val db: AppDatabase,
-    private val settingsRepo: SettingsRepository
+    private val settingsRepo: SettingsRepository,
+    private val apiRepo: ApiConfigRepository? = null
 ) {
     private val client get() = HttpClientFactory.forDownload()
 
@@ -138,7 +141,7 @@ class ImageSearchEngine(
         val settings = settingsRepo.snapshot()
         var remoteUsed = false
         var note = "本地特征比对完成（未上传任何数据）"
-        val remoteUrl = settings.remoteImageSearchUrl.trim()
+        val remoteUrl = (apiRepo?.firstEndpoint(ApiCategories.IMAGE) ?: settings.remoteImageSearchUrl).trim()
         if (allowRemote && settings.imageUploadConsent && remoteUrl.isNotBlank()) {
             onProgress("正在上传图片到你配置的检索服务…")
             try {

@@ -80,6 +80,7 @@ import com.flowget.app.feature.common.flowBackdrop
 import com.flowget.app.feature.files.LibraryScreen
 import com.flowget.app.feature.player.PlayerScreen
 import com.flowget.app.feature.search.SearchScreen
+import com.flowget.app.feature.settings.ApiManagerScreen
 import com.flowget.app.feature.settings.OnboardingScreen
 import com.flowget.app.feature.settings.SettingsScreen
 import com.flowget.app.feature.task.HomeScreen
@@ -338,8 +339,12 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
                             vm = vm,
                             onOpenNetdisk = { navController.navigate("netdisk") },
                             onOpenShortVideo = { vm.openShortVideo(""); navController.navigate("shorts") },
-                            onOpenRss = { navController.navigate("rss") }
+                            onOpenRss = { navController.navigate("rss") },
+                            onOpenApiManager = { navController.navigate("apis") }
                         )
+                    }
+                    composable("apis") {
+                        ApiManagerScreen(vm = vm, onBack = { navController.popBackStack() })
                     }
                     composable("task/{taskId}", arguments = listOf(navArgument("taskId") { type = NavType.StringType })) { entry ->
                         val taskId = entry.arguments?.getString("taskId").orEmpty()

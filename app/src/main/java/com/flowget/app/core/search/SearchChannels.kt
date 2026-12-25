@@ -355,7 +355,8 @@ object CloudResourceExtractor {
 /** 内置网盘资源检索：通过公开搜索页定向查询网盘关键词，并从摘要与结果页正文提取分享链接与提取码。 */
 class BuiltinNetdiskSearchSource(
     private val keyword: String,
-    private val deep: Boolean = false
+    private val deep: Boolean = false,
+    private val endpoints: Map<String, String> = emptyMap()
 ) : SearchSource {
     override val id: String = "builtin_netdisk_search"
     override val type: SourceType = SourceType.CLOUD
@@ -379,14 +380,18 @@ class BuiltinNetdiskSearchSource(
                     async(Dispatchers.IO) {
                         try {
                             withTimeoutOrNull(7000) {
-                                val html = SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q, page)) }
+                                val url = resolveSearchEndpoint(endpoints, "so", SoSearchParser.searchUrl(q, page), q, page)
+                                val html = SoSearchLimiter.limited { fetch(url) }
                                 SoSearchParser.parse(html)
                             } ?: emptyList()
                         } catch (_: Throwable) { emptyList() }
                     },
                     async(Dispatchers.IO) {
                         try {
-                            withTimeoutOrNull(7000) { BingRssParser.parse(fetch(BingRssParser.searchUrl(q, page))) } ?: emptyList()
+                            withTimeoutOrNull(7000) {
+                                val url = resolveSearchEndpoint(endpoints, "bing_rss", BingRssParser.searchUrl(q, page), q, page)
+                                BingRssParser.parse(fetch(url))
+                            } ?: emptyList()
                         } catch (_: Throwable) { emptyList() }
                     }
                 )
@@ -458,7 +463,8 @@ class BuiltinNetdiskSearchSource(
 class BuiltinBtIndexSource(
     private val keyword: String,
     private val enabledProviders: Set<String> = BuiltinSourceCatalog.btIds,
-    private val deep: Boolean = false
+    private val deep: Boolean = false,
+    private val endpoints: Map<String, String> = emptyMap()
 ) : SearchSource {
     override val id: String = "builtin_bt_index"
     override val type: SourceType = SourceType.BT
@@ -495,36 +501,27 @@ class BuiltinBtIndexSource(
             if ("bt_btdig" in enabledProviders) {
                 jobs.add(async(Dispatchers.IO) {
                     safe {
-                        searchIndexPage(
-                            "https://btdig.com/search?q=${enc(keyword)}&p=${(page - 1).coerceAtLeast(0)}",
-                            "https://btdig.com",
-                            keyword,
-                            "BTDig"
-                        )
+                        val defaultUrl = "https://btdig.com/search?q=${enc(keyword)}&p=${(page - 1).coerceAtLeast(0)}"
+                        val url = resolveSearchEndpoint(endpoints, "bt_btdig", defaultUrl, keyword, page)
+                        searchIndexPage(url, "https://btdig.com", keyword, "BTDig")
                     }
                 })
             }
             if ("bt_bt4g" in enabledProviders) {
                 jobs.add(async(Dispatchers.IO) {
                     safe {
-                        searchIndexPage(
-                            "https://bt4gprx.com/search?q=${enc(keyword)}&page=${page.coerceAtLeast(1)}",
-                            "https://bt4gprx.com",
-                            keyword,
-                            "BT4G"
-                        )
+                        val defaultUrl = "https://bt4gprx.com/search?q=${enc(keyword)}&page=${page.coerceAtLeast(1)}"
+                        val url = resolveSearchEndpoint(endpoints, "bt_bt4g", defaultUrl, keyword, page)
+                        searchIndexPage(url, "https://bt4gprx.com", keyword, "BT4G")
                     }
                 })
             }
             if ("bt_torrentkitty" in enabledProviders) {
                 jobs.add(async(Dispatchers.IO) {
                     if (page <= 1) safe {
-                        searchIndexPage(
-                            "https://www.torrentkitty.tv/search/${enc(keyword)}/",
-                            "https://www.torrentkitty.tv",
-                            keyword,
-                            "Torrent Kitty"
-                        )
+                        val defaultUrl = "https://www.torrentkitty.tv/search/${enc(keyword)}/"
+                        val url = resolveSearchEndpoint(endpoints, "bt_torrentkitty", defaultUrl, keyword, page)
+                        searchIndexPage(url, "https://www.torrentkitty.tv", keyword, "Torrent Kitty")
                     } else emptyList()
                 })
             }
@@ -565,7 +562,9 @@ class BuiltinBtIndexSource(
     }
 
     private suspend fun resolveEnglishAliases(keyword: String): List<String> {
-        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl("$keyword 英文名")) } } ?: return emptyList()
+        val query = "$keyword 英文名"
+        val url = resolveSearchEndpoint(endpoints, "so", SoSearchParser.searchUrl(query), query, 1)
+        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(url) } } ?: return emptyList()
         return EnglishAliasExtractor.extract(SoSearchParser.parse(html))
     }
 
@@ -576,7 +575,9 @@ class BuiltinBtIndexSource(
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private suspend fun searchApiBay(keyword: String): List<SearchItem> {
-        val body = withTimeoutOrNull(7000) { fetch("https://apibay.org/q.php?q=${enc(keyword)}") } ?: return emptyList()
+        val defaultUrl = "https://apibay.org/q.php?q=${enc(keyword)}"
+        val url = resolveSearchEndpoint(endpoints, "bt_apibay", defaultUrl, keyword, 1)
+        val body = withTimeoutOrNull(7000) { fetch(url) } ?: return emptyList()
         if (!body.trimStart().startsWith("[")) return emptyList()
         val arr = try { JSONArray(body) } catch (_: Throwable) { return emptyList() }
         val out = mutableListOf<SearchItem>()
@@ -613,7 +614,9 @@ class BuiltinBtIndexSource(
     }
 
     private suspend fun searchTorrentsCsv(keyword: String): List<SearchItem> {
-        val body = withTimeoutOrNull(7000) { fetch("https://torrents-csv.com/service/search?q=${enc(keyword)}") } ?: return emptyList()
+        val defaultUrl = "https://torrents-csv.com/service/search?q=${enc(keyword)}"
+        val url = resolveSearchEndpoint(endpoints, "bt_torrentscsv", defaultUrl, keyword, 1)
+        val body = withTimeoutOrNull(7000) { fetch(url) } ?: return emptyList()
         if (!body.trimStart().startsWith("{")) return emptyList()
         val root = try { org.json.JSONObject(body) } catch (_: Throwable) { return emptyList() }
         val arr = root.optJSONArray("torrents") ?: return emptyList()
@@ -649,7 +652,11 @@ class BuiltinBtIndexSource(
     /** 解析 HTML 磁力索引页：优先从行内 / 锚点提取 hash 与标题，兼容 BTDig、BT4G、Torrent Kitty 等不同结构。 */
     private fun searchIndexPage(url: String, baseUrl: String, keyword: String, providerName: String): List<SearchItem> {
         val html = fetch(url)
-        val doc = Jsoup.parse(html, baseUrl)
+        val effectiveBase = runCatching {
+            val uri = java.net.URI(url)
+            if (!uri.host.isNullOrBlank()) "${uri.scheme ?: "https"}://${uri.authority}" else baseUrl
+        }.getOrDefault(baseUrl)
+        val doc = Jsoup.parse(html, effectiveBase)
         val out = mutableListOf<SearchItem>()
         val seen = mutableSetOf<String>()
         val anchors = doc.select("a[href*=magnet], a[href*=info_hash], a[href*=/torrent/], a[href*=/magnet/], a[href*=/info/]")
@@ -687,7 +694,9 @@ class BuiltinBtIndexSource(
     }
 
     private suspend fun searchNyaa(host: String, keyword: String, page: Int, providerName: String): List<SearchItem> {
-        val url = "https://$host/?page=rss&q=${enc(keyword)}&c=0_0&f=0" + if (page > 1) "&p=${page - 1}" else ""
+        val providerKey = if (host.startsWith("sukebei", true)) "bt_sukebei" else "bt_nyaa"
+        val defaultUrl = "https://$host/?page=rss&q=${enc(keyword)}&c=0_0&f=0" + if (page > 1) "&p=${page - 1}" else ""
+        val url = resolveSearchEndpoint(endpoints, providerKey, defaultUrl, keyword, page)
         val xml = withTimeoutOrNull(7000) { fetch(url) } ?: return emptyList()
         val out = mutableListOf<SearchItem>()
         NyaaRssParser.parse(xml).forEach { entry ->
@@ -712,9 +721,14 @@ class BuiltinBtIndexSource(
 
     /** JavDB 番号检索：搜索作品页后抓取页面中的 magnet 链接。 */
     private suspend fun searchJavDb(keyword: String): List<SearchItem> {
-        val searchUrl = "https://javdb.com/search?q=${enc(keyword)}&f=all"
+        val defaultUrl = "https://javdb.com/search?q=${enc(keyword)}&f=all"
+        val searchUrl = resolveSearchEndpoint(endpoints, "bt_javdb", defaultUrl, keyword, 1)
         val html = withTimeoutOrNull(7000) { fetch(searchUrl) } ?: return emptyList()
-        val doc = Jsoup.parse(html, "https://javdb.com")
+        val effectiveBase = runCatching {
+            val uri = java.net.URI(searchUrl)
+            if (!uri.host.isNullOrBlank()) "${uri.scheme ?: "https"}://${uri.authority}" else "https://javdb.com"
+        }.getOrDefault("https://javdb.com")
+        val doc = Jsoup.parse(html, effectiveBase)
         val detailLinks = doc.select("a[href*=/v/]").mapNotNull { a ->
             val href = a.absUrl("href").ifBlank { a.attr("href") }
             if (Regex("/v/[A-Za-z0-9]+").containsMatchIn(href)) href.substringBefore('?').trimEnd('/') else null
@@ -755,14 +769,16 @@ class BuiltinBtIndexSource(
             listOf(
                 async(Dispatchers.IO) {
                     try {
-                        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q, page)) } }
+                        val url = resolveSearchEndpoint(endpoints, "so", SoSearchParser.searchUrl(q, page), q, page)
+                        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(url) } }
                             ?: return@async emptyList<WebSearchHit>()
                         SoSearchParser.parse(html)
                     } catch (_: Throwable) { emptyList() }
                 },
                 async(Dispatchers.IO) {
                     try {
-                        withTimeoutOrNull(6000) { BingRssParser.parse(fetch(BingRssParser.searchUrl(q, page))) } ?: emptyList()
+                        val url = resolveSearchEndpoint(endpoints, "bing_rss", BingRssParser.searchUrl(q, page), q, page)
+                        withTimeoutOrNull(6000) { BingRssParser.parse(fetch(url)) } ?: emptyList()
                     } catch (_: Throwable) { emptyList() }
                 }
             )

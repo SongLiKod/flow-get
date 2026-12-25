@@ -1,0 +1,546 @@
+package com.flowget.app.core.api
+
+import com.flowget.app.core.common.ErrorCode
+import com.flowget.app.core.common.FlowResult
+import com.flowget.app.core.common.HeadersJson
+import com.flowget.app.core.common.IdGenerator
+import com.flowget.app.core.network.HttpClientFactory
+import com.flowget.app.data.settings.AppSettings
+import com.flowget.app.data.settings.SettingsRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+
+object ApiCategories {
+    const val VIDEO = "VIDEO"
+    const val NETDISK = "NETDISK"
+    const val SUBTITLE = "SUBTITLE"
+    const val IMAGE = "IMAGE"
+    const val SEARCH = "SEARCH"
+    const val ENGINE = "ENGINE"
+    const val INDEX = "INDEX"
+    const val OTHER = "OTHER"
+
+    val all = listOf(
+        VIDEO to "视频解析",
+        NETDISK to "网盘解析",
+        SUBTITLE to "字幕搜索",
+        IMAGE to "以图搜源",
+        SEARCH to "搜索目录",
+        ENGINE to "搜索引擎",
+        INDEX to "BT索引",
+        OTHER to "其他"
+    )
+
+    fun isValid(category: String): Boolean = all.any { it.first == category }
+    fun label(category: String): String = all.firstOrNull { it.first == category }?.second ?: "其他"
+}
+
+data class ApiConfig(
+    val id: String,
+    val name: String,
+    val category: String,
+    val provider: String = "",
+    val domains: String = "",
+    val method: String = "GET", // GET / POST / PAGE
+    val endpointTemplate: String = "",
+    val headersJson: String = "",
+    val bodyTemplate: String = "",
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
+    val description: String = "",
+    val sortOrder: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 统一 API 配置中心：持久化在 DataStore，支持增删改、默认恢复与运行时读取。 */
+class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
+    @Volatile private var cache: List<ApiConfig> = emptyList()
+
+    fun defaults(settings: AppSettings): List<ApiConfig> = listOf(
+        ApiConfig(
+            id = "builtin_video_page",
+            name = "内置短视频页面解析",
+            category = ApiCategories.VIDEO,
+            provider = "page",
+            method = "PAGE",
+            enabled = true,
+            builtin = true,
+            description = "内置页面解析兜底（无需外部 API）",
+            sortOrder = 0
+        ),
+        ApiConfig(
+            id = "builtin_netdisk_page",
+            name = "内置网盘页面解析",
+            category = ApiCategories.NETDISK,
+            provider = "page",
+            method = "PAGE",
+            enabled = true,
+            builtin = true,
+            description = "内置分享页解析兜底（无需外部 API）",
+            sortOrder = 0
+        ),
+        ApiConfig(
+            id = "builtin_subtitle_search",
+            name = "在线字幕搜索接口",
+            category = ApiCategories.SUBTITLE,
+            provider = "",
+            method = "GET",
+            endpointTemplate = settings.subtitleSearchUrl,
+            enabled = true,
+            builtin = true,
+            description = "可使用变量：{query}",
+            sortOrder = 0
+        ),
+        ApiConfig(
+            id = "builtin_image_search",
+            name = "远程以图搜源接口",
+            category = ApiCategories.IMAGE,
+            provider = "",
+            method = "POST",
+            endpointTemplate = settings.remoteImageSearchUrl,
+            enabled = true,
+            builtin = true,
+            description = "POST multipart image，返回 results[]",
+            sortOrder = 0
+        ),
+        ApiConfig(
+            id = "builtin_search_catalog",
+            name = "在线搜索源目录",
+            category = ApiCategories.SEARCH,
+            provider = "",
+            method = "GET",
+            endpointTemplate = settings.searchSourceCatalogUrl,
+            enabled = true,
+            builtin = true,
+            description = "JSON 搜索源目录 URL",
+            sortOrder = 0
+        ),
+        ApiConfig(
+            id = "builtin_search_bing",
+            name = "Bing 网页搜索",
+            category = ApiCategories.ENGINE,
+            provider = "bing",
+            method = "GET",
+            endpointTemplate = "https://www.bing.com/search?q={query}&first={first}&count=20",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page} {start} {first}",
+            sortOrder = 1
+        ),
+        ApiConfig(
+            id = "builtin_search_so",
+            name = "360 网页搜索",
+            category = ApiCategories.ENGINE,
+            provider = "so",
+            method = "GET",
+            endpointTemplate = "https://www.so.com/s?q={query}&pn={page}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page}",
+            sortOrder = 2
+        ),
+        ApiConfig(
+            id = "builtin_search_baidu",
+            name = "百度网页搜索",
+            category = ApiCategories.ENGINE,
+            provider = "baidu",
+            method = "GET",
+            endpointTemplate = "https://www.baidu.com/s?wd={query}&pn={start}&rn=20",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page} {start}",
+            sortOrder = 3
+        ),
+        ApiConfig(
+            id = "builtin_search_google",
+            name = "Google 网页搜索",
+            category = ApiCategories.ENGINE,
+            provider = "google",
+            method = "GET",
+            endpointTemplate = "https://www.google.com/search?q={query}&num=20&start={start}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page} {start}",
+            sortOrder = 4
+        ),
+        ApiConfig(
+            id = "builtin_search_ddg",
+            name = "DuckDuckGo 网页搜索",
+            category = ApiCategories.ENGINE,
+            provider = "duckduckgo",
+            method = "GET",
+            endpointTemplate = "https://html.duckduckgo.com/html/?q={query}&s={start}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page} {start}",
+            sortOrder = 5
+        ),
+        ApiConfig(
+            id = "builtin_search_bing_rss",
+            name = "Bing RSS 搜索",
+            category = ApiCategories.ENGINE,
+            provider = "bing_rss",
+            method = "GET",
+            endpointTemplate = "https://www.bing.com/search?format=rss&q={query}&first={first}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page} {first}",
+            sortOrder = 6
+        ),
+        ApiConfig(
+            id = "builtin_index_btdig",
+            name = "BTDig 索引",
+            category = ApiCategories.INDEX,
+            provider = "bt_btdig",
+            method = "GET",
+            endpointTemplate = "https://btdig.com/search?q={query}&p={page0}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page} {page0}",
+            sortOrder = 1
+        ),
+        ApiConfig(
+            id = "builtin_index_bt4g",
+            name = "BT4G 索引",
+            category = ApiCategories.INDEX,
+            provider = "bt_bt4g",
+            method = "GET",
+            endpointTemplate = "https://bt4gprx.com/search?q={query}&page={page}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query} {page}",
+            sortOrder = 2
+        ),
+        ApiConfig(
+            id = "builtin_index_torrentkitty",
+            name = "Torrent Kitty 索引",
+            category = ApiCategories.INDEX,
+            provider = "bt_torrentkitty",
+            method = "GET",
+            endpointTemplate = "https://www.torrentkitty.tv/search/{query}/",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query}",
+            sortOrder = 3
+        ),
+        ApiConfig(
+            id = "builtin_index_sukebei",
+            name = "Sukebei Nyaa RSS",
+            category = ApiCategories.INDEX,
+            provider = "bt_sukebei",
+            method = "GET",
+            endpointTemplate = "https://sukebei.nyaa.si/?page=rss&q={query}&c=0_0&f=0",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query}",
+            sortOrder = 4
+        ),
+        ApiConfig(
+            id = "builtin_index_nyaa",
+            name = "Nyaa RSS",
+            category = ApiCategories.INDEX,
+            provider = "bt_nyaa",
+            method = "GET",
+            endpointTemplate = "https://nyaa.si/?page=rss&q={query}&c=0_0&f=0",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query}",
+            sortOrder = 5
+        ),
+        ApiConfig(
+            id = "builtin_index_javdb",
+            name = "JavDB 番号索引",
+            category = ApiCategories.INDEX,
+            provider = "bt_javdb",
+            method = "GET",
+            endpointTemplate = "https://javdb.com/search?q={query}&f=all",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query}",
+            sortOrder = 6
+        ),
+        ApiConfig(
+            id = "builtin_index_apibay",
+            name = "apibay JSON 索引",
+            category = ApiCategories.INDEX,
+            provider = "bt_apibay",
+            method = "GET",
+            endpointTemplate = "https://apibay.org/q.php?q={query}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query}",
+            sortOrder = 7
+        ),
+        ApiConfig(
+            id = "builtin_index_torrentscsv",
+            name = "Torrents-CSV 索引",
+            category = ApiCategories.INDEX,
+            provider = "bt_torrentscsv",
+            method = "GET",
+            endpointTemplate = "https://torrents-csv.com/service/search?q={query}",
+            enabled = true,
+            builtin = true,
+            description = "变量：{query}",
+            sortOrder = 8
+        )
+    )
+
+    fun parse(json: String): List<ApiConfig> {
+        if (json.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(json)
+            val out = mutableListOf<ApiConfig>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim().ifBlank { IdGenerator.newId() }
+                val name = o.optString("name").trim().ifBlank { "未命名 API" }
+                val category = o.optString("category").trim().uppercase().takeIf { ApiCategories.isValid(it) } ?: ApiCategories.OTHER
+                out.add(
+                    ApiConfig(
+                        id = id,
+                        name = name,
+                        category = category,
+                        provider = o.optString("provider"),
+                        domains = o.optString("domains"),
+                        method = o.optString("method", "GET").uppercase().takeIf { it in setOf("GET", "POST", "PAGE") } ?: "GET",
+                        endpointTemplate = o.optString("endpointTemplate"),
+                        headersJson = o.optString("headersJson"),
+                        bodyTemplate = o.optString("bodyTemplate"),
+                        enabled = o.optBoolean("enabled", true),
+                        builtin = o.optBoolean("builtin", false),
+                        description = o.optString("description"),
+                        sortOrder = o.optInt("sortOrder", 0),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+            out.distinctBy { it.id }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun parseForUi(json: String, settings: AppSettings): List<ApiConfig> =
+        if (json.isBlank()) defaults(settings) else parse(json)
+
+    fun encode(list: List<ApiConfig>): String {
+        val arr = JSONArray()
+        list.forEach { a ->
+            arr.put(JSONObject().apply {
+                put("id", a.id)
+                put("name", a.name)
+                put("category", a.category)
+                put("provider", a.provider)
+                put("domains", a.domains)
+                put("method", a.method)
+                put("endpointTemplate", a.endpointTemplate)
+                put("headersJson", a.headersJson)
+                put("bodyTemplate", a.bodyTemplate)
+                put("enabled", a.enabled)
+                put("builtin", a.builtin)
+                put("description", a.description)
+                put("sortOrder", a.sortOrder)
+                put("updatedAt", a.updatedAt)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun onSettings(settings: AppSettings) {
+        cache = if (settings.apiConfigsJson.isBlank()) defaults(settings) else parse(settings.apiConfigsJson)
+    }
+
+    fun cachedList(): List<ApiConfig> = cache
+
+    fun cachedFirstEndpoint(category: String): String? =
+        cache.filter { it.category == category && it.enabled && it.method != "PAGE" && it.endpointTemplate.isNotBlank() }
+            .sortedWith(compareBy<ApiConfig> { it.sortOrder }.thenBy { it.name })
+            .firstOrNull()?.endpointTemplate
+
+    suspend fun ensureDefaults() {
+        val s = settingsRepo.snapshot()
+        if (s.apiConfigsJson.isBlank()) {
+            saveAll(defaults(s))
+        } else {
+            cache = parse(s.apiConfigsJson)
+        }
+    }
+
+    suspend fun listAll(): List<ApiConfig> {
+        val s = settingsRepo.snapshot()
+        val list = if (s.apiConfigsJson.isBlank()) defaults(s) else parse(s.apiConfigsJson)
+        cache = list
+        return list
+    }
+
+    suspend fun enabled(category: String): List<ApiConfig> =
+        listAll().filter { it.category == category && it.enabled }
+            .sortedWith(compareBy<ApiConfig> { it.sortOrder }.thenBy { it.name })
+
+    suspend fun firstEndpoint(category: String): String? =
+        enabled(category).firstOrNull { it.method != "PAGE" && it.endpointTemplate.isNotBlank() }?.endpointTemplate
+
+    fun validate(config: ApiConfig): String? {
+        if (config.name.isBlank()) return "请填写 API 名称"
+        if (!ApiCategories.isValid(config.category)) return "未知 API 分类"
+        if (config.method != "PAGE") {
+            if (config.endpointTemplate.isBlank()) return "请填写接口地址模板"
+            if (!config.endpointTemplate.startsWith("http://", true) && !config.endpointTemplate.startsWith("https://", true)) {
+                return "接口地址需以 http:// 或 https:// 开头"
+            }
+        }
+        if ((config.category == ApiCategories.ENGINE || config.category == ApiCategories.INDEX) && config.provider.isBlank()) {
+            return "请填写功能绑定标识（provider）"
+        }
+        if (config.headersJson.isNotBlank() && HeadersJson.parseObject(config.headersJson) == null) {
+            return "Headers 不是有效 JSON 对象"
+        }
+        return null
+    }
+
+    suspend fun add(config: ApiConfig): FlowResult<String> {
+        validate(config)?.let { return FlowResult.Failure(ErrorCode.TASK_PARSE_LINK, it) }
+        val list = listAll().toMutableList()
+        val id = config.id.ifBlank { IdGenerator.newId() }
+        if (list.any { it.id == id }) return FlowResult.Failure(ErrorCode.TASK_PARSE_LINK, "API 已存在")
+        list.add(config.copy(id = id, updatedAt = System.currentTimeMillis()))
+        saveAll(list)
+        return FlowResult.Success(id)
+    }
+
+    suspend fun update(config: ApiConfig): FlowResult<Unit> {
+        validate(config)?.let { return FlowResult.Failure(ErrorCode.TASK_PARSE_LINK, it) }
+        val list = listAll().map { if (it.id == config.id) config.copy(updatedAt = System.currentTimeMillis()) else it }
+        if (list.none { it.id == config.id }) return FlowResult.Failure(ErrorCode.TASK_PARSE_LINK, "API 不存在")
+        saveAll(list)
+        return FlowResult.Success(Unit)
+    }
+
+    suspend fun delete(id: String) {
+        saveAll(listAll().filterNot { it.id == id })
+    }
+
+    suspend fun setEnabled(id: String, enabled: Boolean) {
+        saveAll(listAll().map { if (it.id == id) it.copy(enabled = enabled, updatedAt = System.currentTimeMillis()) else it })
+    }
+
+    suspend fun resetDefaults() {
+        val s = settingsRepo.snapshot()
+        val custom = listAll().filterNot { it.builtin }
+        saveAll(custom + defaults(s))
+    }
+
+    suspend fun upsertPrimaryEndpoint(
+        category: String,
+        preferredId: String,
+        defaultName: String,
+        endpoint: String,
+        method: String = "GET",
+        description: String = ""
+    ) {
+        val list = listAll().toMutableList()
+        val idx = list.indexOfFirst { it.id == preferredId }.takeIf { it >= 0 }
+            ?: list.indexOfFirst { it.category == category && it.builtin }.takeIf { it >= 0 }
+        if (idx != null) {
+            val old = list[idx]
+            list[idx] = old.copy(endpointTemplate = endpoint.trim(), method = method, enabled = true, updatedAt = System.currentTimeMillis())
+        } else {
+            list.add(
+                ApiConfig(
+                    id = preferredId,
+                    name = defaultName,
+                    category = category,
+                    method = method,
+                    endpointTemplate = endpoint.trim(),
+                    enabled = true,
+                    builtin = preferredId.startsWith("builtin_"),
+                    description = description,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        saveAll(list)
+    }
+
+    suspend fun setCatalogUrl(url: String) =
+        upsertPrimaryEndpoint(ApiCategories.SEARCH, "builtin_search_catalog", "在线搜索源目录", url, "GET", "JSON 搜索源目录 URL")
+
+    private suspend fun saveAll(list: List<ApiConfig>) {
+        val json = encode(list)
+        val primarySubtitle = list.firstOrNull { it.category == ApiCategories.SUBTITLE && it.enabled && it.endpointTemplate.isNotBlank() }?.endpointTemplate ?: ""
+        val primaryImage = list.firstOrNull { it.category == ApiCategories.IMAGE && it.enabled && it.endpointTemplate.isNotBlank() }?.endpointTemplate ?: ""
+        val primaryCatalog = list.firstOrNull { it.category == ApiCategories.SEARCH && it.enabled && it.endpointTemplate.isNotBlank() }?.endpointTemplate ?: ""
+        settingsRepo.update {
+            it.copy(
+                apiConfigsJson = json,
+                subtitleSearchUrl = primarySubtitle,
+                remoteImageSearchUrl = primaryImage,
+                searchSourceCatalogUrl = primaryCatalog
+            )
+        }
+        cache = list
+    }
+
+    fun matchesHost(config: ApiConfig, host: String): Boolean {
+        val domains = config.domains.split(',', '，', ' ', ';', '\n').map { it.trim().lowercase() }.filter { it.isNotBlank() }
+        if (domains.isEmpty()) return true
+        val h = host.lowercase()
+        return domains.any { d -> h == d || h.endsWith(".$d") || h.contains(d) }
+    }
+}
+
+data class ApiHttpResponse(val code: Int, val body: String)
+
+/** 通用 API HTTP 执行器：支持 GET/POST、模板变量、自定义请求头与请求体。 */
+object ApiHttp {
+    private val client get() = HttpClientFactory.create(connectTimeoutSec = 8, readTimeoutSec = 20)
+
+    fun render(template: String, vars: Map<String, String>): String {
+        var out = template
+        vars.forEach { (k, v) ->
+            out = out.replace("{$k}", URLEncoder.encode(v, "UTF-8"))
+        }
+        vars.forEach { (k, v) ->
+            out = out.replace("{${k}_raw}", v)
+        }
+        return out
+    }
+
+    suspend fun execute(api: ApiConfig, vars: Map<String, String>): ApiHttpResponse = withContext(Dispatchers.IO) {
+        val url = render(api.endpointTemplate, vars)
+        val customHeaders = HeadersJson.parseObject(api.headersJson)
+        val method = api.method.uppercase()
+        val builder = Request.Builder().url(url)
+        val contentType = customHeaders?.optString("Content-Type")?.takeIf { it.isNotBlank() } ?: "application/json; charset=utf-8"
+        if (method == "POST") {
+            val bodyText = render(api.bodyTemplate, vars)
+            builder.post(bodyText.toRequestBody(contentType.toMediaType()))
+        } else {
+            builder.get()
+        }
+        if (customHeaders == null || customHeaders.optString("User-Agent").isBlank()) {
+            builder.header("User-Agent", HttpClientFactory.currentUserAgent())
+        }
+        if (customHeaders == null || customHeaders.optString("Accept").isBlank()) {
+            builder.header("Accept", "application/json,text/html,*/*")
+        }
+        if (customHeaders == null || customHeaders.optString("Accept-Encoding").isBlank()) {
+            builder.header("Accept-Encoding", "identity")
+        }
+        customHeaders?.keys()?.forEach { key ->
+            val value = customHeaders.optString(key)
+            if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty().take(2_000_000)
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            ApiHttpResponse(resp.code, text)
+        }
+    }
+}

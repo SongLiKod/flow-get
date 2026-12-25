@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.11.0] - 2026-12-25
+
+### Added
+- 新增统一「API 管理」界面（设置 → 工具 → API 管理）：
+  - 分类管理：视频解析、网盘解析、字幕搜索、以图搜源、搜索目录、搜索引擎、BT 索引、其他；支持新增、编辑、删除、启停与恢复默认 API。
+  - API 配置持久化到 DataStore；支持接口地址模板、GET/POST、Headers JSON、POST Body 模板、平台/网盘/功能绑定标识与适用域名。
+  - 模板变量：`{url}`、`{code}`、`{pwd}`、`{query}`、`{keyword}`、`{provider}`、`{page}`、`{first}`、`{start}`、`{page0}`，原始值使用 `{url_raw}` 等 `_raw` 形式。
+- 视频解析 API 接入短链解析流程：按域名匹配并优先调用已启用外部 API，失败后回退内置页面解析（内置页面解析也可在 API 管理中停用/删除，或新增/替换外部 API）。
+- 网盘解析 API 接入网盘服务：按网盘标识匹配并优先调用配置 API，支持解析 JSON 文件列表/直链与 HTML；失败后回退内置分享页解析（同样可停用）。
+- 字幕搜索、以图搜源、在线源目录、搜索引擎（Bing/百度/Google/DuckDuckGo/360/Bing RSS）与内置 BT 索引（BTDig/BT4G/Torrent Kitty/Sukebei/Nyaa/JavDB/apibay/Torrents-CSV）地址全部纳入 API 管理，可在界面中替换失效地址，无需修改代码。
+- 搜索结果与自定义源管理逻辑保持兼容；在线源目录保存、字幕接口保存、以图搜源地址保存会同步更新 API 配置。
+
 ## [1.10.0] - 2026-12-25
 
 ### Added

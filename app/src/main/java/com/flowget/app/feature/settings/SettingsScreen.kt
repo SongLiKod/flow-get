@@ -129,7 +129,8 @@ fun SettingsScreen(
     vm: MainViewModel,
     onOpenNetdisk: () -> Unit,
     onOpenShortVideo: () -> Unit,
-    onOpenRss: () -> Unit
+    onOpenRss: () -> Unit,
+    onOpenApiManager: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -433,7 +434,7 @@ fun SettingsScreen(
                             IosDivider()
                             IosRow(title = "自定义主页", value = settings.browserCustomHome.ifBlank { "内置导航主页" }, showChevron = true, onClick = { showEdit("browserHome", "浏览器主页 URL", settings.browserCustomHome) })
                             IosDivider()
-                            IosRow(title = "在线字幕搜索接口", value = settings.subtitleSearchUrl.ifBlank { "未配置" }, showChevron = true, onClick = { showEdit("subtitleSearch", "字幕搜索接口 URL（含 {query}）", settings.subtitleSearchUrl) })
+                            IosRow(title = "在线字幕搜索 API", value = settings.subtitleSearchUrl.ifBlank { "未配置" }, showChevron = true, onClick = onOpenApiManager)
                             IosDivider()
                         }
                         Matches("清除缓存", "Cookie", "站点数据") {
@@ -580,7 +581,7 @@ fun SettingsScreen(
                         Matches("允许上传", "以图搜源", "远程检索") {
                             IosRow(title = "允许远程以图搜源", icon = Icons.Default.Lock, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.imageUploadConsent) { v -> update { it.copy(imageUploadConsent = v) } } })
                             IosDivider()
-                            IosRow(title = "远程搜源接口", value = settings.remoteImageSearchUrl.ifBlank { "未配置（仅本地特征比对）" }, showChevron = true, onClick = { showEdit("remoteImage", "远程检索接口 URL", settings.remoteImageSearchUrl) })
+                            IosRow(title = "远程以图搜源 API", value = settings.remoteImageSearchUrl.ifBlank { "未配置（仅本地）" }, showChevron = true, onClick = onOpenApiManager)
                             IosDivider()
                         }
                         Matches("一键清除", "清除数据", "隐私政策", "用户协议", "P2P") {
@@ -598,6 +599,16 @@ fun SettingsScreen(
                 if (query.isBlank() || query.containsAny("网盘", "短视频", "工具", "RSS")) {
                     IosSectionHeader("工具")
                     IosGroup {
+                        Matches("API 管理", "API", "接口", "解析") {
+                            IosRow(
+                                title = "API 管理",
+                                value = "视频 / 网盘 / 字幕 / 搜源",
+                                icon = Icons.Default.Build, iconTint = IosPalette.Purple,
+                                showChevron = true,
+                                onClick = onOpenApiManager
+                            )
+                            IosDivider()
+                        }
                         Matches("网盘解析", "网盘") {
                             IosRow(title = "网盘资源解析", icon = Icons.Default.Cloud, iconTint = IosPalette.Blue, showChevron = true, onClick = onOpenNetdisk)
                             IosDivider()

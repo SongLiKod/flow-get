@@ -93,6 +93,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.flowget.app.core.api.ApiCategories
 import com.flowget.app.core.common.FlowResult
 import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.common.HeadersJson
@@ -814,7 +815,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             onOnlineSubtitle = {
                 showMenu = false
                 onlineQuery = displayTitle
-                onlineEndpoint = settings.subtitleSearchUrl
+                onlineEndpoint = vm.container.apiConfigRepo.cachedFirstEndpoint(ApiCategories.SUBTITLE) ?: settings.subtitleSearchUrl
                 onlineMessage = null
                 onlineResults = emptyList()
                 showOnlineSubtitle = true
@@ -980,7 +981,10 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = {
                             scope.launch {
-                                vm.settingsRepo.update { it.copy(subtitleSearchUrl = onlineEndpoint.trim()) }
+                                vm.container.apiConfigRepo.upsertPrimaryEndpoint(
+                                    ApiCategories.SUBTITLE, "builtin_subtitle_search", "在线字幕搜索接口",
+                                    onlineEndpoint.trim(), "GET", "可使用变量：{query}"
+                                )
                                 onlineSearching = true; onlineMessage = null; onlineResults = emptyList()
                                 when (val res = SubtitleSearch.search(onlineEndpoint, onlineQuery)) {
                                     is com.flowget.app.core.common.FlowResult.Success -> {
@@ -993,7 +997,15 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                                 onlineSearching = false
                             }
                         }, enabled = !onlineSearching) { if (onlineSearching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("搜索字幕") }
-                        TextButton(onClick = { scope.launch { vm.settingsRepo.update { it.copy(subtitleSearchUrl = onlineEndpoint.trim()) }; vm.toast("字幕接口已保存") } }) { Text("保存接口") }
+                        TextButton(onClick = {
+                            scope.launch {
+                                vm.container.apiConfigRepo.upsertPrimaryEndpoint(
+                                    ApiCategories.SUBTITLE, "builtin_subtitle_search", "在线字幕搜索接口",
+                                    onlineEndpoint.trim(), "GET", "可使用变量：{query}"
+                                )
+                                vm.toast("字幕接口已保存")
+                            }
+                        }) { Text("保存接口") }
                     }
                     onlineMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
                     onlineResults.forEach { sub ->

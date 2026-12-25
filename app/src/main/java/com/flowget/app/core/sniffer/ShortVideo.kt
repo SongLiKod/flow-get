@@ -1,5 +1,9 @@
 package com.flowget.app.core.sniffer
 
+import com.flowget.app.core.api.ApiCategories
+import com.flowget.app.core.api.ApiConfig
+import com.flowget.app.core.api.ApiConfigRepository
+import com.flowget.app.core.api.ApiHttp
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FeatureFlags
 import com.flowget.app.core.common.FlowResult
@@ -41,7 +45,10 @@ open class GenericPageAdapter(
 
     override suspend fun parse(url: String, html: String): ShortVideoResult? {
         val unescaped = decodeEscaped(html)
-        val title = (meta(unescaped, "og:title") ?: Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE).find(unescaped)?.groupValues?.get(1)?.trim() ?: "")
+        val title = (meta(unescaped, "og:title")
+            ?: Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE).find(unescaped)?.groupValues?.get(1)?.trim()
+            ?: Regex("\"(?:title|desc|description)\"\\s*:\\s*\"([^\"]{1,160})\"").find(unescaped)?.groupValues?.get(1)?.trim()
+            ?: "")
             .removeSuffix(" - 抖音").trim()
         val cover = meta(unescaped, "og:image") ?: Regex("\"cover\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1)?.replace("\\u0026", "&") ?: ""
         val author = Regex("\"nickname\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1)
@@ -54,7 +61,10 @@ open class GenericPageAdapter(
                 if (looksVideo(link)) videos.add(link)
             }
         }
-        listOf("play_addr", "download_addr", "playApi", "video_url", "videoUrl", "playUrl", "origin_url", "main_url").forEach { key ->
+        listOf(
+            "play_addr", "download_addr", "playApi", "video_url", "videoUrl", "playUrl",
+            "origin_url", "main_url", "play_url", "download_url", "url", "video"
+        ).forEach { key ->
             Regex("\"$key\"\\s*:\\s*\"(https?://[^\"]+)\"").findAll(unescaped).forEach { m ->
                 val link = m.groupValues[1].replace("\\u0026", "&")
                 if (looksVideo(link)) videos.add(link)
@@ -146,7 +156,7 @@ object AdapterRegistry {
 }
 
 /** 短视频链接解析：分享文案提取 URL、短链跳转追踪、平台适配器插件化、失败可降级嗅探/录制。 */
-class ShortVideoParser {
+class ShortVideoParser(private val apiRepo: ApiConfigRepository? = null) {
     private val client get() = HttpClientFactory.forDownload()
 
     fun extractUrl(shareText: String): String? {
@@ -158,18 +168,53 @@ class ShortVideoParser {
         java.net.URI(url).host.orEmpty()
     } catch (_: Throwable) { "" }
 
-    /** 判断分享文案/链接是否属于已适配的短视频平台，避免把分享页 HTML 当文件下载。 */
+    /** 判断分享文案/链接是否属于已适配的短视频平台或已配置视频解析 API 域名。 */
     fun isShortVideoShare(shareTextOrUrl: String): Boolean {
         val url = extractUrl(shareTextOrUrl) ?: return false
         val host = extractHost(url)
         if (host.isBlank()) return false
-        return AdapterRegistry.list().any { it.id != "general" && it.matches(host) }
+        if (AdapterRegistry.list().any { it.id != "general" && it.matches(host) }) return true
+        val configured = apiRepo?.cachedList().orEmpty().filter {
+            it.enabled && it.category == ApiCategories.VIDEO && it.method != "PAGE" && it.domains.isNotBlank()
+        }
+        return configured.any { apiRepo?.matchesHost(it, host) == true }
     }
 
     suspend fun parse(shareTextOrUrl: String): FlowResult<ShortVideoResult> = withContext(Dispatchers.IO) {
         if (!FeatureFlags.shortVideoAdaptersEnabled) return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "短视频解析已在特性开关中关闭")
         val rawUrl = extractUrl(shareTextOrUrl) ?: return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "未找到有效的分享链接")
         try {
+            var lastApiError: String? = null
+            val allApis = apiRepo?.listAll().orEmpty()
+            val host = extractHost(rawUrl)
+            val videoApis = allApis.filter {
+                it.category == ApiCategories.VIDEO && it.enabled && it.method != "PAGE" && (apiRepo?.matchesHost(it, host) == true)
+            }.sortedWith(compareByDescending<ApiConfig> { it.domains.isNotBlank() }.thenBy { it.sortOrder }.thenBy { it.name })
+            for (api in videoApis) {
+                try {
+                    val response = ApiHttp.execute(
+                        api,
+                        mapOf(
+                            "url" to rawUrl,
+                            "share_url" to rawUrl,
+                            "final_url" to rawUrl,
+                            "keyword" to rawUrl,
+                            "query" to rawUrl
+                        )
+                    )
+                    val parsed = GenericPageAdapter(api.id, api.name.ifBlank { "视频解析 API" }, "api", emptyList()).parse(rawUrl, response.body)
+                    if (parsed != null) {
+                        return@withContext FlowResult.Success(parsed.copy(platform = api.name.ifBlank { parsed.platform }))
+                    }
+                    lastApiError = "${api.name} 未返回可播放视频地址"
+                } catch (e: Exception) {
+                    lastApiError = "${api.name} 失败：${e.message ?: "网络错误"}"
+                }
+            }
+            val pageParserEnabled = apiRepo == null || allApis.firstOrNull { it.id == "builtin_video_page" }?.enabled == true
+            if (!pageParserEnabled) {
+                return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, lastApiError ?: "未启用视频解析 API 或内置页面解析")
+            }
             var current = rawUrl
             var html = ""
             var finalUrl = rawUrl
@@ -187,13 +232,14 @@ class ShortVideoParser {
                 }
                 if (html.isNotEmpty()) break
             }
-            val host = extractHost(finalUrl)
-            val adapter = AdapterRegistry.adapterFor(host) ?: AdapterRegistry.list().first()
+            val finalHost = extractHost(finalUrl)
+            val adapter = AdapterRegistry.adapterFor(finalHost) ?: AdapterRegistry.list().first()
             val result = adapter.parse(finalUrl, html)
             if (result != null) {
                 FlowResult.Success(result)
             } else {
-                FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "平台页面结构可能已变化（${adapter.platform} v${adapter.version}），未解析到可播放直链；可回退到普通媒体嗅探或录制兜底")
+                val apiHint = lastApiError?.let { "；外部 API：$it" } ?: ""
+                FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "平台页面结构可能已变化（${adapter.platform} v${adapter.version}），未解析到可播放直链$apiHint；可回退到普通媒体嗅探或录制兜底")
             }
         } catch (e: Exception) {
             FLog.w("SHORT", "parse failed: ${e.message}")

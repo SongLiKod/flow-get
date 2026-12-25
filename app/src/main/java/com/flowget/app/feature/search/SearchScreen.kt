@@ -82,6 +82,7 @@ import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.download.DownloadRequest
 import com.flowget.app.core.download.TaskType
 import com.flowget.app.core.netdisk.NetdiskRecognizer
+import com.flowget.app.core.api.ApiCategories
 import com.flowget.app.core.bt.BtLinkStatus
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.search.BuiltinSourceCatalog
@@ -681,7 +682,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
         addedCatalogKeys = emptySet()
         scope.launch {
             try {
-                vm.container.settingsRepo.update { it.copy(searchSourceCatalogUrl = url) }
+                vm.container.apiConfigRepo.setCatalogUrl(url)
                 val items = vm.container.searchManager.fetchCatalog(url)
                 if (items.isEmpty()) {
                     catalogMessage = "目录中没有可用搜索源"
@@ -1127,7 +1128,15 @@ private fun ImageSearchTab(
             }
             OutlinedTextField(value = remoteUrl, onValueChange = { remoteUrl = it }, label = { Text("远程检索接口 URL（POST multipart image；返回 results[]）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { scope.launch { vm.settingsRepo.update { it.copy(remoteImageSearchUrl = remoteUrl.trim()) }; vm.toast("已保存检索服务地址") } }) { Text("保存地址", fontSize = 12.sp) }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        vm.container.apiConfigRepo.upsertPrimaryEndpoint(
+                            ApiCategories.IMAGE, "builtin_image_search", "远程以图搜源接口",
+                            remoteUrl.trim(), "POST", "POST multipart image，返回 results[]"
+                        )
+                        vm.toast("已保存检索服务地址")
+                    }
+                }) { Text("保存地址", fontSize = 12.sp) }
                 OutlinedButton(onClick = { scope.launch { vm.container.imageSearchEngine.clearCache(); vm.toast("已清除搜源缓存") } }) { Text("清除缓存", fontSize = 12.sp) }
             }
         }
