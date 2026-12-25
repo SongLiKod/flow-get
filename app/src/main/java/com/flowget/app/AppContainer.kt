@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import com.flowget.app.core.bt.BtEngine
+import com.flowget.app.core.bt.BtLinkValidator
 import com.flowget.app.core.bt.RssEngine
 import com.flowget.app.core.common.FLog
 import com.flowget.app.core.common.FlowResult
@@ -54,6 +55,7 @@ class AppContainer(private val context: Context) {
     val networkMonitor = NetworkMonitor(context)
     val engine = DownloadEngineImpl(context, db, settingsRepo, storage, limiter, networkMonitor)
     val btEngine = BtEngine(context, db, settingsRepo, storage, networkMonitor)
+    val btLinkValidator = BtLinkValidator(context)
     val mediaDownloader = MediaDownloader(storage, settingsRepo, limiter)
     val rssEngine = RssEngine(db, engine)
     val searchManager = SearchSourceManager(db)

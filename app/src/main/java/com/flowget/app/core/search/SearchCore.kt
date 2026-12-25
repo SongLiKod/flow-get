@@ -348,7 +348,8 @@ class ConfigurableSearchSource(
  */
 class BuiltinWebSearchSource(
     private val engine: String = "bing",
-    private val keyword: String = ""
+    private val keyword: String = "",
+    private val deep: Boolean = false
 ) : SearchSource {
     override val id: String = "builtin_web_search"
     override val type: SourceType = SourceType.WEB
@@ -384,12 +385,22 @@ class BuiltinWebSearchSource(
             jobs.add("so" to "\"$code\"")
             jobs.add(primary to "\"$code\" magnet 磁力 m3u8 mp4 网盘")
             if (primary != "baidu") jobs.add("baidu" to "$code 磁力 下载")
+            if (deep) {
+                jobs.add(primary to "$code 磁力链接 种子 torrent")
+                jobs.add("so" to "$code 磁力 种子 下载")
+                jobs.add(primary to "$code 百度网盘 夸克 提取码")
+            }
         } else {
             jobs.add(primary to keyword.trim())
             jobs.add("so" to keyword.trim())
             jobs.add(primary to "$keyword 磁力 magnet m3u8 网盘")
             jobs.add(primary to "$keyword filetype:mp4 OR filetype:mp3 OR filetype:zip OR filetype:pdf")
             if (primary != "baidu") jobs.add("baidu" to keyword.trim())
+            if (deep) {
+                jobs.add(primary to "$keyword 磁力链接 种子 torrent 下载")
+                jobs.add(primary to "$keyword 百度网盘 夸克 阿里云盘 提取码")
+                jobs.add("so" to "$keyword 磁力 下载")
+            }
         }
         val rawPages = mutableListOf<PageResult>()
         var lastError: Throwable? = null
@@ -415,7 +426,7 @@ class BuiltinWebSearchSource(
         val scanCandidates = pages
             .filter { !isDirectFile(it.href) && !isSearchEngineHost(it.href) && !isNonHtmlPage(it.href) }
             .sortedByDescending { pagePriority(it) }
-            .take(if (exactCodeNorm != null) 6 else 4)
+            .take(if (deep) (if (exactCodeNorm != null) 10 else 8) else (if (exactCodeNorm != null) 6 else 4))
         val scannedItems = coroutineScope {
             scanCandidates.map { p ->
                 async(Dispatchers.IO) {
@@ -426,7 +437,7 @@ class BuiltinWebSearchSource(
         val combined = (scannedItems + engineItems)
             .distinctBy { it.fingerprint }
             .sortedWith(compareByDescending<SearchItem> { downloadPriority(it) }.thenByDescending { it.relevance })
-            .take(80)
+            .take(if (deep) 140 else 80)
         if (combined.isEmpty() && lastError != null && rawPages.isEmpty()) throw lastError!!
         combined
     }
@@ -915,16 +926,23 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
         return ConfigurableSearchSource(entity.id, type, entity.name, entity.configJson)
     }
 
-    suspend fun search(keyword: String, page: Int = 1, filter: SearchFilter = SearchFilter()): SearchResponse {
+    private data class PageOutcome(val items: List<SearchItem>, val error: String?)
+
+    suspend fun search(
+        keyword: String,
+        page: Int = 1,
+        filter: SearchFilter = SearchFilter(),
+        deep: Boolean = false
+    ): SearchResponse {
         val started = System.currentTimeMillis()
         val snapshot = try { settingsRepo?.snapshot() } catch (_: Throwable) { null }
         val engine = snapshot?.searchEngine ?: "bing"
         val disabled = snapshot?.disabledBuiltinSources ?: emptySet()
         val builtinSources = buildList {
-            if (BuiltinSourceCatalog.web.id !in disabled) add(BuiltinWebSearchSource(engine, keyword))
-            if (BuiltinSourceCatalog.netdisk.id !in disabled) add(BuiltinNetdiskSearchSource(keyword))
+            if (BuiltinSourceCatalog.web.id !in disabled) add(BuiltinWebSearchSource(engine, keyword, deep))
+            if (BuiltinSourceCatalog.netdisk.id !in disabled) add(BuiltinNetdiskSearchSource(keyword, deep))
             val enabledBt = BuiltinSourceCatalog.btProviders.map { it.id }.filter { it !in disabled }.toSet()
-            if (enabledBt.isNotEmpty()) add(BuiltinBtIndexSource(keyword, enabledBt))
+            if (enabledBt.isNotEmpty()) add(BuiltinBtIndexSource(keyword, enabledBt, deep))
         }
         val userSources = db.searchDao().getEnabledSources().map { buildSource(it) }
         val sources = builtinSources + userSources
@@ -939,6 +957,7 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
         val errors = mutableMapOf<String, String>()
         val notes = mutableMapOf<String, String>()
         val all = mutableListOf<SearchItem>()
+        val pagesToRun = if (deep && page <= 1) listOf(1, 2) else listOf(page)
         coroutineScope {
             val jobs = sources.map { source ->
                 async(Dispatchers.IO) {
@@ -947,19 +966,31 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
                         is BuiltinNetdiskSearchSource, is BuiltinBtIndexSource -> 15000L
                         else -> 8000L
                     }
-                    val res = withTimeoutOrNull(limitMs) {
-                        try { source.search(keyword, page) } catch (e: Exception) { errors[source.name] = e.message ?: "请求失败"; emptyList() }
+                    val outcomes = coroutineScope {
+                        pagesToRun.map { p ->
+                            async(Dispatchers.IO) {
+                                withTimeoutOrNull(limitMs) {
+                                    try {
+                                        PageOutcome(source.search(keyword, p), null)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        PageOutcome(emptyList(), e.message ?: "请求失败")
+                                    }
+                                } ?: PageOutcome(emptyList(), "请求超时 (${limitMs / 1000}s)")
+                            }
+                        }.awaitAll()
                     }
-                    val list = if (res == null) {
-                        errors[source.name] = "请求超时 (${limitMs / 1000}s)"
-                        emptyList()
-                    } else res
-                    Pair(source, list)
+                    val combined = outcomes.flatMap { it.items }.distinctBy { it.fingerprint }
+                    val error = if (combined.isEmpty()) outcomes.mapNotNull { it.error }.firstOrNull() else null
+                    Pair(source, combined to error)
                 }
             }
-            jobs.awaitAll().forEach { (source, list) ->
+            jobs.awaitAll().forEach { (source, result) ->
+                val (list, err) = result
                 all.addAll(list)
-                if (list.isEmpty() && !errors.containsKey(source.name)) {
+                if (err != null && !errors.containsKey(source.name)) errors[source.name] = err
+                if (list.isEmpty() && err == null) {
                     when (source) {
                         is BuiltinBtIndexSource -> notes[source.name] = "BT 通道未命中（索引未收录或站点不可达）；可在「源管理」调整内置 BT 通道或添加自定义源"
                         is BuiltinNetdiskSearchSource -> notes[source.name] = "未提取到网盘分享链接，可尝试更具体的关键词或结果页"
@@ -970,6 +1001,52 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
         }
         val ranked = rank(all, keyword, filter)
         return SearchResponse(ranked, errors, System.currentTimeMillis() - started, notes)
+    }
+
+    private suspend fun runSourceCheck(source: SearchSource, keyword: String, timeoutMs: Long, started: Long): SourceCheckResult {
+        return try {
+            val items = withTimeoutOrNull(timeoutMs) { source.search(keyword, 1) }
+            val elapsed = System.currentTimeMillis() - started
+            when {
+                items == null -> SourceCheckResult(false, 0, elapsed, "超时")
+                items.isEmpty() -> SourceCheckResult(false, 0, elapsed, "无结果")
+                else -> SourceCheckResult(true, items.size, elapsed, "${items.size} 条")
+            }
+        } catch (e: Throwable) {
+            SourceCheckResult(false, 0, System.currentTimeMillis() - started, e.message?.take(48) ?: "请求失败")
+        }
+    }
+
+    suspend fun checkSource(name: String, type: String, configJson: String, keyword: String = "流浪地球"): SourceCheckResult {
+        val started = System.currentTimeMillis()
+        val q = keyword.trim().ifBlank { "流浪地球" }
+        return try {
+            val st = runCatching { SourceType.valueOf(type.trim().uppercase()) }.getOrDefault(SourceType.WEB)
+            val source = ConfigurableSearchSource("check_${started}", st, name, configJson)
+            runSourceCheck(source, q, 9000L, started)
+        } catch (e: Throwable) {
+            SourceCheckResult(false, 0, System.currentTimeMillis() - started, e.message?.take(48) ?: "配置无效")
+        }
+    }
+
+    suspend fun checkBuiltinSources(keyword: String = "流浪地球"): Map<String, SourceCheckResult> {
+        val q = keyword.trim().ifBlank { "流浪地球" }
+        val engine = try { settingsRepo?.snapshot()?.searchEngine ?: "bing" } catch (_: Throwable) { "bing" }
+        val specs: List<Pair<String, () -> SearchSource>> = buildList {
+            add(BuiltinSourceCatalog.web.id to { BuiltinWebSearchSource(engine, q, false) })
+            add(BuiltinSourceCatalog.netdisk.id to { BuiltinNetdiskSearchSource(q, false) })
+            BuiltinSourceCatalog.btProviders.forEach { info ->
+                add(info.id to { BuiltinBtIndexSource(q, setOf(info.id), false) })
+            }
+        }
+        return coroutineScope {
+            specs.map { (id, factory) ->
+                async(Dispatchers.IO) {
+                    val started = System.currentTimeMillis()
+                    id to runSourceCheck(factory(), q, 15000L, started)
+                }
+            }.awaitAll().toMap()
+        }
     }
 
     fun rank(items: List<SearchItem>, keyword: String, filter: SearchFilter): List<SearchItem> {
@@ -1024,6 +1101,23 @@ class SearchSourceManager(private val db: AppDatabase) {
         db.searchDao().upsertSource(s.copy(enabled = !s.enabled))
     }
     suspend fun delete(id: String) = db.searchDao().deleteSource(id)
+
+    suspend fun fetchCatalog(url: String): List<SourceCatalogItem> = withContext(Dispatchers.IO) {
+        val clean = url.trim()
+        if (clean.isBlank() || (!clean.startsWith("http://", true) && !clean.startsWith("https://", true))) {
+            throw IllegalArgumentException("请输入 http/https 目录地址")
+        }
+        val req = Request.Builder().url(clean).get()
+            .header("Accept", "application/json,text/plain,*/*")
+            .header("User-Agent", HttpClientFactory.currentUserAgent())
+            .header("Accept-Encoding", "identity")
+            .build()
+        HttpClientFactory.shared().newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val body = resp.body?.string().orEmpty().take(2_000_000)
+            SourceCatalogParser.parse(body)
+        }
+    }
 
     suspend fun exportSources(): String {
         val list = db.searchDao().getEnabledSources()

@@ -67,6 +67,7 @@ data class AppSettings(
     val language: String = "zh",
     // 隐私与搜源
     val disabledBuiltinSources: Set<String> = emptySet(),
+    val searchSourceCatalogUrl: String = "",
     val imageUploadConsent: Boolean = false,
     val imageCacheAutoDeleteDays: Int = 7,
     val remoteImageSearchUrl: String = "",
@@ -132,6 +133,7 @@ class SettingsRepository(private val context: Context) {
         val fontScale = floatPreferencesKey("font_scale")
         val language = stringPreferencesKey("language")
         val disabledBuiltinSources = stringSetPreferencesKey("disabled_builtin_sources")
+        val searchSourceCatalogUrl = stringPreferencesKey("search_source_catalog_url")
         val imageUploadConsent = booleanPreferencesKey("image_upload_consent")
         val imageCacheAutoDeleteDays = intPreferencesKey("image_cache_days")
         val remoteImageSearchUrl = stringPreferencesKey("remote_image_search_url")
@@ -195,6 +197,7 @@ class SettingsRepository(private val context: Context) {
             fontScale = p[Keys.fontScale] ?: d.fontScale,
             language = p[Keys.language] ?: d.language,
             disabledBuiltinSources = p[Keys.disabledBuiltinSources] ?: d.disabledBuiltinSources,
+            searchSourceCatalogUrl = p[Keys.searchSourceCatalogUrl] ?: d.searchSourceCatalogUrl,
             imageUploadConsent = p[Keys.imageUploadConsent] ?: d.imageUploadConsent,
             imageCacheAutoDeleteDays = p[Keys.imageCacheAutoDeleteDays] ?: d.imageCacheAutoDeleteDays,
             remoteImageSearchUrl = p[Keys.remoteImageSearchUrl] ?: d.remoteImageSearchUrl,
@@ -260,6 +263,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.fontScale] = next.fontScale.coerceIn(0.8f, 1.5f)
             p[Keys.language] = next.language
             p[Keys.disabledBuiltinSources] = next.disabledBuiltinSources
+            p[Keys.searchSourceCatalogUrl] = next.searchSourceCatalogUrl
             p[Keys.imageUploadConsent] = next.imageUploadConsent
             p[Keys.imageCacheAutoDeleteDays] = next.imageCacheAutoDeleteDays
             p[Keys.remoteImageSearchUrl] = next.remoteImageSearchUrl

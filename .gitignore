@@ -8,3 +8,4 @@ local.properties
 app/flowget-release.jks
 
 tmp/
+dist/

@@ -25,11 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -228,12 +229,13 @@ fun PlayerBottomPanel(
     playbackSpeed: Float,
     playlistSize: Int,
     playlistIndex: Int,
+    isFullscreen: Boolean,
     onPreviewSeek: (Long?) -> Unit,
     onSeek: (targetMs: Long, beyondPlayable: Boolean) -> Unit,
     onTogglePlay: () -> Unit,
     onSeekBy: (Long) -> Unit,
     onOpenSpeed: () -> Unit,
-    onRotate: () -> Unit,
+    onToggleFullscreen: () -> Unit,
     onPip: () -> Unit,
     onOpenPlaylist: () -> Unit,
     modifier: Modifier = Modifier
@@ -344,10 +346,10 @@ fun PlayerBottomPanel(
                     )
                 }
                 PlayerActionPill(
-                    text = "旋转",
-                    icon = Icons.Default.ScreenRotation,
+                    text = if (isFullscreen) "退出全屏" else "全屏",
+                    icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     modifier = if (useWeight) Modifier.weight(1f) else Modifier,
-                    onClick = onRotate
+                    onClick = onToggleFullscreen
                 )
                 PlayerActionPill(
                     text = "小窗",

@@ -5,10 +5,10 @@
   - `com.flowget.app.core.common`：FlowResult、ErrorCode、Formatters、FLog、Redactor、AppClock、FeatureFlags、IdGenerator
   - `core.network`：HttpClientFactory、RangeProbe、RequestDecorator、BandwidthLimiter、NetworkMonitor、RetryPolicy
   - `core.download`：ChunkPlanner、ResumeCoordinator、DownloadEngineImpl、DownloadService、FtpDownloader、BatchImporter、StorageGateway、ErrorClassifier、IntegrityChecker、ScheduleReceiver
-  - `core.bt`：Bencode、TorrentParser、MagnetParser、BtEngine（libtorrent4j）、RssEngine
+  - `core.bt`：Bencode、TorrentParser、MagnetParser、BtEngine（libtorrent4j）、BtLinkValidator（磁力校验）、RssEngine
   - `core.sniffer`：MediaSniffer、MediaResolver、HlsParser、DashParser、ShortVideoParser/AdapterRegistry、AigcExtractor、MediaAggregator 逻辑
   - `core.media`：MediaDownloader（HLS/DASH 分片下载/合并/字幕/直播录制）、TsMerger、Muxer、AudioExtractor、SubtitleHandler、MediaProbe、MediaTypeResolver、ScreenRecordService
-  - `core.search`：BuiltinSourceCatalog（内置网页/网盘/BT 多通道）、ConfigurableSearchSource、SearchAggregator、SearchSourceManager、ImageSearchEngine
+  - `core.search`：BuiltinSourceCatalog（内置网页/网盘/BT 多通道）、SourceCatalogParser（在线源目录）、ConfigurableSearchSource、SearchAggregator（含深度搜索/源检测）、SearchSourceManager、ImageSearchEngine
   - `core.player`：LocalProxyServer、PlayableRange、PartFileDataSource、PlaybackHistory、AudioPlaybackService、CastController、SubtitleSearch；`feature.player`：PlayerScreen、PlayerControls（自绘进度条与响应式控制层）、PlayerSettingsSheet（播放设置底部面板与倍速选择）
   - `core.file`：FileOpener、StorageStatsCalculator、Cleaner、HashUtil、Deduper、VaultStore/VaultAuth/VaultMigrator、ArchiveExtractor
   - `core.netdisk`：NetdiskRecognizer、NetdiskAuthStore（Keystore AES-GCM）、NetdiskService

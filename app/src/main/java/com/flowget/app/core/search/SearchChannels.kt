@@ -353,7 +353,10 @@ object CloudResourceExtractor {
 }
 
 /** 内置网盘资源检索：通过公开搜索页定向查询网盘关键词，并从摘要与结果页正文提取分享链接与提取码。 */
-class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
+class BuiltinNetdiskSearchSource(
+    private val keyword: String,
+    private val deep: Boolean = false
+) : SearchSource {
     override val id: String = "builtin_netdisk_search"
     override val type: SourceType = SourceType.CLOUD
     override val name: String = "内置网盘检索"
@@ -362,10 +365,14 @@ class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
     private val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
     override suspend fun search(keyword: String, page: Int): List<SearchItem> = withContext(Dispatchers.IO) {
-        val queries = listOf(
-            "$keyword 百度网盘 提取码",
-            "$keyword 夸克 阿里云盘 蓝奏云 网盘 资源"
-        )
+        val queries = buildList {
+            add("$keyword 百度网盘 提取码")
+            add("$keyword 夸克 阿里云盘 蓝奏云 网盘 资源")
+            if (deep) {
+                add("$keyword 网盘 分享 提取码")
+                add("\"$keyword\" 百度网盘 资源")
+            }
+        }
         val hits = coroutineScope {
             queries.flatMap { q ->
                 listOf(
@@ -400,7 +407,7 @@ class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
             direct.addAll(extracted)
             val related = hit.title.contains("网盘", true) || hit.snippet.contains("网盘", true) ||
                 hit.snippet.contains("提取码", true) || hit.snippet.contains("资源", true) || hit.title.contains("资源", true)
-            if (related && !hit.href.contains("so.com", true) && detailCandidates.size < 4) {
+            if (related && !hit.href.contains("so.com", true) && detailCandidates.size < if (deep) 7 else 4) {
                 detailCandidates.add(hit)
             }
         }
@@ -430,7 +437,7 @@ class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
                     other.cloudProvider == item.cloudProvider
             }
         }
-        cleaned.sortedByDescending { it.relevance }.take(60)
+        cleaned.sortedByDescending { it.relevance }.take(if (deep) 100 else 60)
     }
 
     private fun fetch(url: String): String {
@@ -450,7 +457,8 @@ class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
 /** 内置公开 BT 索引：按通道调度多个公开索引/磁力源，结果统一为可下载磁力链接。 */
 class BuiltinBtIndexSource(
     private val keyword: String,
-    private val enabledProviders: Set<String> = BuiltinSourceCatalog.btIds
+    private val enabledProviders: Set<String> = BuiltinSourceCatalog.btIds,
+    private val deep: Boolean = false
 ) : SearchSource {
     override val id: String = "builtin_bt_index"
     override val type: SourceType = SourceType.BT
@@ -486,26 +494,26 @@ class BuiltinBtIndexSource(
             }
             if ("bt_btdig" in enabledProviders) {
                 jobs.add(async(Dispatchers.IO) {
-                    if (page <= 1) safe {
+                    safe {
                         searchIndexPage(
-                            "https://btdig.com/search?q=${enc(keyword)}&p=0",
+                            "https://btdig.com/search?q=${enc(keyword)}&p=${(page - 1).coerceAtLeast(0)}",
                             "https://btdig.com",
                             keyword,
                             "BTDig"
                         )
-                    } else emptyList()
+                    }
                 })
             }
             if ("bt_bt4g" in enabledProviders) {
                 jobs.add(async(Dispatchers.IO) {
-                    if (page <= 1) safe {
+                    safe {
                         searchIndexPage(
-                            "https://bt4gprx.com/search?q=${enc(keyword)}&page=1",
+                            "https://bt4gprx.com/search?q=${enc(keyword)}&page=${page.coerceAtLeast(1)}",
                             "https://bt4gprx.com",
                             keyword,
                             "BT4G"
                         )
-                    } else emptyList()
+                    }
                 })
             }
             if ("bt_torrentkitty" in enabledProviders) {
@@ -530,7 +538,7 @@ class BuiltinBtIndexSource(
                 jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchJavDb(keyword) } else emptyList() })
             }
             if ("bt_webscan" in enabledProviders) {
-                jobs.add(async(Dispatchers.IO) { safe { searchWebMagnetPages(keyword) } })
+                jobs.add(async(Dispatchers.IO) { safe { searchWebMagnetPages(keyword, page) } })
             }
             if (jobs.isEmpty()) emptyList() else jobs.awaitAll()
         }.flatten()
@@ -538,7 +546,7 @@ class BuiltinBtIndexSource(
             .filter { it.infoHash != null && it.entry.startsWith("magnet:", true) }
             .distinctBy { it.infoHash }
             .sortedWith(compareByDescending<SearchItem> { it.seeds }.thenByDescending { it.relevance })
-            .take(100)
+            .take(if (deep) 180 else 100)
     }
 
     private suspend fun searchByEnglishAliases(keyword: String, targets: Set<String>): List<SearchItem> {
@@ -732,31 +740,35 @@ class BuiltinBtIndexSource(
         } catch (_: Throwable) { 0L }
     }
 
-    private suspend fun searchWebMagnetPages(keyword: String): List<SearchItem> = coroutineScope {
-        val queries = listOf(
-            "$keyword magnet:?xt=urn:btih",
-            "\"$keyword\" magnet",
-            "$keyword torrent",
-            "$keyword bt 种子 磁力 下载"
-        )
+    private suspend fun searchWebMagnetPages(keyword: String, page: Int = 1): List<SearchItem> = coroutineScope {
+        val queries = buildList {
+            add("$keyword magnet:?xt=urn:btih")
+            add("\"$keyword\" magnet")
+            add("$keyword torrent")
+            add("$keyword bt 种子 磁力 下载")
+            if (deep) {
+                add("$keyword 磁力链接 种子")
+                add("$keyword magnet 下载")
+            }
+        }
         val hits = queries.flatMap { q ->
             listOf(
                 async(Dispatchers.IO) {
                     try {
-                        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q)) } }
+                        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q, page)) } }
                             ?: return@async emptyList<WebSearchHit>()
                         SoSearchParser.parse(html)
                     } catch (_: Throwable) { emptyList() }
                 },
                 async(Dispatchers.IO) {
                     try {
-                        withTimeoutOrNull(6000) { BingRssParser.parse(fetch(BingRssParser.searchUrl(q))) } ?: emptyList()
+                        withTimeoutOrNull(6000) { BingRssParser.parse(fetch(BingRssParser.searchUrl(q, page))) } ?: emptyList()
                     } catch (_: Throwable) { emptyList() }
                 }
             )
         }.awaitAll().flatten().filter { SearchTokens.matches(keyword, "${it.title} ${it.snippet}") }.distinctBy { it.href }
         val direct = hits.flatMap { extractMagnetFromHtml(it.title, it.href, it.snippet, keyword, "网页磁力扫描") }
-        val pages = hits.filter { hit -> !hit.href.contains("so.com", true) && !hit.href.contains("bing.com", true) }.take(6)
+        val pages = hits.filter { hit -> !hit.href.contains("so.com", true) && !hit.href.contains("bing.com", true) }.take(if (deep) 10 else 6)
         val scanned = pages.map { hit ->
             async(Dispatchers.IO) {
                 try {

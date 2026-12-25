@@ -82,6 +82,8 @@ import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.download.DownloadRequest
 import com.flowget.app.core.download.TaskType
 import com.flowget.app.core.netdisk.NetdiskRecognizer
+import com.flowget.app.core.bt.BtLinkStatus
+import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.search.BuiltinSourceCatalog
 import com.flowget.app.core.search.BuiltinSourceInfo
 import com.flowget.app.core.search.ImageSearchResponse
@@ -90,6 +92,8 @@ import com.flowget.app.core.search.ResultType
 import com.flowget.app.core.search.SearchFilter
 import com.flowget.app.core.search.SearchItem
 import com.flowget.app.core.search.SearchResponse
+import com.flowget.app.core.search.SourceCatalogItem
+import com.flowget.app.core.search.SourceCheckResult
 import com.flowget.app.core.search.SourceType
 import com.flowget.app.data.db.SearchFavoriteEntity
 import com.flowget.app.data.db.SearchSourceEntity
@@ -102,6 +106,9 @@ import com.flowget.app.feature.common.SectionCard
 import com.flowget.app.feature.common.SelectChip
 import com.flowget.app.feature.common.TagBadge
 import com.flowget.app.ui.theme.FlowTokens
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -161,6 +168,10 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
     var timePreset by remember { mutableStateOf(0) }
     var sortBy by remember { mutableStateOf("RELEVANCE") }
     var showFilters by remember { mutableStateOf(false) }
+    var deepSearch by remember { mutableStateOf(true) }
+    var lastDeepSearch by remember { mutableStateOf(true) }
+    var btChecks by remember { mutableStateOf<Map<String, BtLinkStatus>>(emptyMap()) }
+    var validatingAllBt by remember { mutableStateOf(false) }
 
     fun currentFilter(): SearchFilter = SearchFilter(
         fileTypes = if (fileType == "ALL") emptySet() else setOf(fileType),
@@ -174,12 +185,48 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
         val q = keyword.trim()
         if (q.isBlank()) return
         query = q
+        lastDeepSearch = deepSearch
         scope.launch {
             searching = true; error = null
             vm.container.searchManager.addHistory(q)
             // 聚合阶段不裁剪，保留完整结果；界面筛选/排序实时在本地应用，切换条件无需重新联网
-            try { response = vm.container.searchAggregator.search(q, 1, SearchFilter()) } catch (t: Throwable) { error = t.message ?: "搜索失败" }
+            try { response = vm.container.searchAggregator.search(q, 1, SearchFilter(), deep = deepSearch) } catch (t: Throwable) { error = t.message ?: "搜索失败" }
             searching = false
+        }
+    }
+
+    fun btKey(item: SearchItem): String = item.infoHash ?: item.fingerprint
+
+    fun validateBt(item: SearchItem) {
+        if (item.type != ResultType.BT || !item.entry.startsWith("magnet:", true)) return
+        val key = btKey(item)
+        when (btChecks[key]) {
+            is BtLinkStatus.Checking, is BtLinkStatus.Valid -> return
+            else -> { }
+        }
+        btChecks = btChecks + (key to BtLinkStatus.Checking)
+        scope.launch {
+            val status = vm.container.btLinkValidator.validate(item.entry, timeoutSec = 10)
+            btChecks = btChecks + (key to status)
+        }
+    }
+
+    fun validateBtBatch(items: List<SearchItem>) {
+        val targets = items.filter { it.type == ResultType.BT && it.entry.startsWith("magnet:", true) && btChecks[btKey(it)] !is BtLinkStatus.Valid }
+            .take(3)
+        if (targets.isEmpty()) { vm.toast("没有待校验的 BT 链接"); return }
+        validatingAllBt = true
+        btChecks = btChecks + targets.associate { btKey(it) to BtLinkStatus.Checking }
+        scope.launch {
+            val results = coroutineScope {
+                targets.map { item ->
+                    async { btKey(item) to vm.container.btLinkValidator.validate(item.entry, timeoutSec = 10) }
+                }.awaitAll().toMap()
+            }
+            btChecks = btChecks + results
+            validatingAllBt = false
+            val valid = results.values.count { it is BtLinkStatus.Valid }
+            vm.toast("BT 校验完成：有效 $valid/${results.size}")
         }
     }
 
@@ -225,7 +272,12 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
             when (timePreset) { 7 -> "7天内"; 30 -> "30天内"; else -> "" },
             when (sortBy) { "SIZE" -> "按大小"; "SEEDS" -> "按做种"; else -> "" }
         ).filter { it.isNotBlank() }.joinToString(" · ")
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SelectChip("深度搜索", deepSearch) { deepSearch = !deepSearch }
             OutlinedButton(
                 onClick = { showFilters = !showFilters },
                 shape = RoundedCornerShape(999.dp),
@@ -239,8 +291,7 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                 Icon(if (showFilters) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             if (filterSummary.isNotBlank()) {
-                Spacer(Modifier.width(10.dp))
-                Text(filterSummary, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(filterSummary, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
         }
         if (showFilters) {
@@ -307,7 +358,20 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                 vm.container.searchAggregator.rank(resp.items, query, currentFilter())
             }
             val filtered = ranked.filter { typeFilter.isEmpty() || it.type in typeFilter }
-            Text("找到 ${filtered.size} 条结果 · 用时 ${resp.elapsedMs}ms", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val btCandidates = filtered.filter { it.type == ResultType.BT && it.entry.startsWith("magnet:", true) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "找到 ${filtered.size} 条结果 · 用时 ${resp.elapsedMs}ms${if (lastDeepSearch) " · 深度搜索" else ""}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (btCandidates.isNotEmpty()) {
+                    TextButton(onClick = { validateBtBatch(btCandidates) }, enabled = !validatingAllBt) {
+                        Text(if (validatingAllBt) "校验中…" else "校验 BT 链接", fontSize = 11.sp)
+                    }
+                }
+            }
             if (resp.errors.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 InfoBanner("部分来源失败（不影响其他结果）：\n" + resp.errors.entries.joinToString("\n") { "${it.key}：${it.value}" }, warning = true)
@@ -340,7 +404,17 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                 }
                 Spacer(Modifier.height(4.dp))
                 items.forEach { item ->
-                    SearchResultCard(vm, item, onOpenBrowser, onOpenNetdisk)
+                    val key = btKey(item)
+                    SearchResultCard(
+                        vm = vm,
+                        item = item,
+                        onOpenBrowser = onOpenBrowser,
+                        onOpenNetdisk = onOpenNetdisk,
+                        btStatus = if (item.type == ResultType.BT) btChecks[key] else null,
+                        onValidateBt = if (item.type == ResultType.BT && item.entry.startsWith("magnet:", true)) {
+                            { validateBt(item) }
+                        } else null
+                    )
                     Spacer(Modifier.height(8.dp))
                 }
             }
@@ -362,7 +436,14 @@ private fun SearchFilterGroup(title: String, chips: List<Triple<String, Boolean,
 }
 
 @Composable
-private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser: (String) -> Unit, onOpenNetdisk: (String) -> Unit) {
+private fun SearchResultCard(
+    vm: MainViewModel,
+    item: SearchItem,
+    onOpenBrowser: (String) -> Unit,
+    onOpenNetdisk: (String) -> Unit,
+    btStatus: BtLinkStatus? = null,
+    onValidateBt: (() -> Unit)? = null
+) {
     val scope = rememberCoroutineScope()
     fun primaryAction() {
         when (item.type) {
@@ -430,9 +511,49 @@ private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser:
                     if (!item.canDownload || item.accessRestricted) TagBadge("受访问限制", MaterialTheme.colorScheme.error)
                 }
             }
+            if (btStatus != null) {
+                Spacer(Modifier.height(6.dp))
+                when (btStatus) {
+                    is BtLinkStatus.Checking -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = FlowTokens.Cyan)
+                        Text("正在校验 BT 链接（获取种子元数据）…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    is BtLinkStatus.Valid -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TagBadge("BT 有效", FlowTokens.Green)
+                        Text(
+                            "元数据已获取 · ${Formatters.bytes(btStatus.size)} · ${btStatus.files} 个文件 · ${"%.1f".format(btStatus.elapsedMs / 1000.0)}s",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    is BtLinkStatus.Invalid -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TagBadge("BT 无效", FlowTokens.Red)
+                        Text(btStatus.reason, fontSize = 11.sp, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    is BtLinkStatus.NoMetadata -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TagBadge("未验证", FlowTokens.Amber)
+                        Text(btStatus.reason, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(item.entry.take(70), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (onValidateBt != null) {
+                    val checking = btStatus is BtLinkStatus.Checking
+                    TextButton(onClick = onValidateBt, enabled = !checking) {
+                        Text(
+                            when (btStatus) {
+                                is BtLinkStatus.Checking -> "校验中…"
+                                is BtLinkStatus.Valid, is BtLinkStatus.NoMetadata, is BtLinkStatus.Invalid -> "重新校验"
+                                null -> "校验"
+                            },
+                            fontSize = 11.sp
+                        )
+                    }
+                }
                 val actionText = when (item.type) {
                     ResultType.CLOUD -> if (!item.canDownload) "官方流程" else if (NetdiskRecognizer.recognize(item.entry) is FlowResult.Success) "解析下载" else "打开页面"
                     ResultType.WEB -> "打开网页"
@@ -447,7 +568,7 @@ private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser:
 }
 
 @Composable
-private fun BuiltinToggleRow(info: BuiltinSourceInfo, enabled: Boolean, onToggle: (Boolean) -> Unit) {
+private fun BuiltinToggleRow(info: BuiltinSourceInfo, enabled: Boolean, check: SourceCheckResult? = null, onToggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -461,8 +582,14 @@ private fun BuiltinToggleRow(info: BuiltinSourceInfo, enabled: Boolean, onToggle
                         else -> FlowTokens.Green
                     }
                 )
+                if (check != null) {
+                    TagBadge(if (check.ok) "可用 ${check.count} 条" else "未返回", if (check.ok) FlowTokens.Green else FlowTokens.Amber)
+                }
             }
             Text(info.description, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (check != null && !check.ok) {
+                Text(check.message, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         Spacer(Modifier.width(8.dp))
         Switch(checked = enabled, onCheckedChange = onToggle)
@@ -479,10 +606,260 @@ private fun SourceManagerTab(vm: MainViewModel) {
     var showExport by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var exportText by remember { mutableStateOf("") }
+    var testKeyword by remember { mutableStateOf("流浪地球") }
+    var sourceChecks by remember { mutableStateOf<Map<String, SourceCheckResult>>(emptyMap()) }
+    var checkingBuiltins by remember { mutableStateOf(false) }
+    var checkingCustom by remember { mutableStateOf(false) }
+    var checkingSourceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var catalogUrl by remember(settings.searchSourceCatalogUrl) { mutableStateOf(settings.searchSourceCatalogUrl) }
+    var catalogItems by remember { mutableStateOf<List<Pair<SourceCatalogItem, SourceCheckResult>>>(emptyList()) }
+    var catalogLoading by remember { mutableStateOf(false) }
+    var catalogMessage by remember { mutableStateOf<String?>(null) }
+    var addedCatalogKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun checkBuiltinSources() {
+        if (checkingBuiltins) return
+        checkingBuiltins = true
+        scope.launch {
+            try {
+                val res = vm.container.searchAggregator.checkBuiltinSources(testKeyword)
+                sourceChecks = sourceChecks + res.mapKeys { "builtin:${it.key}" }
+                val ok = res.values.count { it.ok }
+                vm.toast("内置通道检测完成：可用 $ok/${res.size}")
+            } catch (t: Throwable) {
+                vm.toast("检测失败：${t.message ?: "请求错误"}")
+            } finally {
+                checkingBuiltins = false
+            }
+        }
+    }
+
+    fun checkCustomSources() {
+        if (checkingCustom) return
+        if (sources.isEmpty()) { vm.toast("暂无自定义源"); return }
+        checkingCustom = true
+        val snapshot = sources
+        scope.launch {
+            try {
+                val results = mutableMapOf<String, SourceCheckResult>()
+                for (chunk in snapshot.chunked(3)) {
+                    val part = coroutineScope {
+                        chunk.map { source ->
+                            async { source.id to vm.container.searchAggregator.checkSource(source.name, source.type, source.configJson, testKeyword) }
+                        }.awaitAll()
+                    }
+                    part.forEach { results[it.first] = it.second }
+                    sourceChecks = sourceChecks + results
+                }
+                val ok = results.values.count { it.ok }
+                vm.toast("自定义源检测完成：可用 $ok/${snapshot.size}")
+            } catch (t: Throwable) {
+                vm.toast("检测失败：${t.message ?: "请求错误"}")
+            } finally {
+                checkingCustom = false
+            }
+        }
+    }
+
+    fun checkSingleSource(source: SearchSourceEntity) {
+        if (source.id in checkingSourceIds) return
+        checkingSourceIds = checkingSourceIds + source.id
+        scope.launch {
+            val res = vm.container.searchAggregator.checkSource(source.name, source.type, source.configJson, testKeyword)
+            sourceChecks = sourceChecks + (source.id to res)
+            checkingSourceIds = checkingSourceIds - source.id
+        }
+    }
+
+    fun loadCatalog() {
+        val url = catalogUrl.trim()
+        if (url.isBlank()) { vm.toast("请输入在线源目录地址"); return }
+        if (catalogLoading) return
+        catalogLoading = true
+        catalogMessage = null
+        catalogItems = emptyList()
+        addedCatalogKeys = emptySet()
+        scope.launch {
+            try {
+                vm.container.settingsRepo.update { it.copy(searchSourceCatalogUrl = url) }
+                val items = vm.container.searchManager.fetchCatalog(url)
+                if (items.isEmpty()) {
+                    catalogMessage = "目录中没有可用搜索源"
+                    return@launch
+                }
+                val checked = mutableListOf<Pair<SourceCatalogItem, SourceCheckResult>>()
+                for (chunk in items.chunked(3)) {
+                    val part = coroutineScope {
+                        chunk.map { item ->
+                            async { item to vm.container.searchAggregator.checkSource(item.name, item.type, item.configJson, testKeyword) }
+                        }.awaitAll()
+                    }
+                    checked.addAll(part)
+                    catalogItems = checked.toList()
+                }
+                val ok = checked.count { it.second.ok }
+                catalogMessage = "检测完成：有效 $ok/${checked.size}（关键词：${testKeyword.trim().ifBlank { "流浪地球" }}）"
+            } catch (t: Throwable) {
+                catalogMessage = "拉取失败：${t.message ?: "网络错误"}"
+            } finally {
+                catalogLoading = false
+            }
+        }
+    }
+
+    fun catalogAdded(item: SourceCatalogItem): Boolean =
+        item.key in addedCatalogKeys || sources.any { it.name == item.name && it.configJson == item.configJson }
+
+    fun addCatalogItem(item: SourceCatalogItem, onDone: (() -> Unit)? = null) {
+        scope.launch {
+            when (val res = vm.container.searchManager.add(item.name, item.type, item.configJson, item.enabled)) {
+                is FlowResult.Success -> {
+                    addedCatalogKeys = addedCatalogKeys + item.key
+                    vm.toast("已添加：${item.name}")
+                    onDone?.invoke()
+                }
+                is FlowResult.Failure -> vm.toast("添加失败：${res.detail ?: res.code.title}")
+                else -> { }
+            }
+        }
+    }
+
+    fun addAllValidCatalog() {
+        val valid = catalogItems.filter { it.second.ok && !catalogAdded(it.first) }.map { it.first }
+        if (valid.isEmpty()) { vm.toast("没有待添加的有效源"); return }
+        scope.launch {
+            var added = 0
+            valid.forEach { item ->
+                val res = vm.container.searchManager.add(item.name, item.type, item.configJson, item.enabled)
+                if (res is FlowResult.Success) {
+                    addedCatalogKeys = addedCatalogKeys + item.key
+                    added++
+                }
+            }
+            vm.toast("已添加 $added 个有效搜索源")
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        InfoBanner("内置通道和自定义源都在本页管理：内置 BT 通道可按需启停；自定义源可添加、启用/禁用、编辑与删除，支持 JSON API、HTML 磁力提取、Torznab/RSS。")
+        InfoBanner("内置通道可在下方启停；在线目录拉取后用关键词实测，只把能返回结果的源加入列表。")
         Spacer(Modifier.height(8.dp))
+
+        SectionCard(title = "在线搜索源管理") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = testKeyword,
+                    onValueChange = { testKeyword = it },
+                    label = { Text("检测关键词") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = { checkBuiltinSources() },
+                    enabled = !checkingBuiltins,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 11.dp),
+                    modifier = Modifier.height(52.dp)
+                ) {
+                    if (checkingBuiltins) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Text("检测内置", fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { checkCustomSources() },
+                    enabled = !checkingCustom && sources.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (checkingCustom) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Text("检测自定义源", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = { sourceChecks = emptyMap() },
+                    enabled = sourceChecks.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("清除检测", fontSize = 12.sp) }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = catalogUrl,
+                onValueChange = { catalogUrl = it },
+                label = { Text("在线源目录 URL（JSON）") },
+                placeholder = { Text("https://example.org/sources.json") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { loadCatalog() },
+                    enabled = !catalogLoading && catalogUrl.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    if (catalogLoading) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    else Text("拉取并检测", fontSize = 12.sp)
+                }
+                if (catalogLoading) Text("正在实测在线源…", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            catalogMessage?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, fontSize = 11.5.sp, color = if (it.startsWith("拉取失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (catalogItems.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                val validCount = catalogItems.count { it.second.ok }
+                val pendingValid = catalogItems.count { it.second.ok && !catalogAdded(it.first) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("有效 $validCount/${catalogItems.size}", fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (pendingValid > 0) TextButton(onClick = { addAllValidCatalog() }) { Text("全部添加有效", fontSize = 12.sp) }
+                }
+                Spacer(Modifier.height(2.dp))
+                catalogItems.forEach { (item, check) ->
+                    val added = catalogAdded(item)
+                    val typeColor = when (item.type) {
+                        "BT" -> FlowTokens.Violet
+                        "CLOUD" -> FlowTokens.Cyan
+                        "MEDIA" -> FlowTokens.Amber
+                        else -> FlowTokens.Blue
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                TagBadge(item.type, typeColor)
+                                TagBadge(if (check.ok) "有效" else "无效", if (check.ok) FlowTokens.Green else FlowTokens.Red)
+                            }
+                            if (item.description.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(item.description, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${check.message} · ${check.elapsedMs}ms",
+                                    fontSize = 10.5.sp,
+                                    color = if (check.ok) FlowTokens.Green else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (check.ok) {
+                                    TextButton(onClick = { if (!added) addCatalogItem(item) }, enabled = !added) {
+                                        Text(if (added) "已添加" else "添加", fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         val disabledBuiltins = settings.disabledBuiltinSources
         val enabledBt = BuiltinSourceCatalog.btProviders.count { it.id !in disabledBuiltins }
         SectionCard(title = "内置通道管理（${BuiltinSourceCatalog.baseSources.size + enabledBt}/${BuiltinSourceCatalog.all.size} 已启用）") {
@@ -494,7 +871,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
             }
             Spacer(Modifier.height(8.dp))
             BuiltinSourceCatalog.baseSources.forEach { info ->
-                BuiltinToggleRow(info, info.id !in disabledBuiltins) { enabled ->
+                BuiltinToggleRow(info, info.id !in disabledBuiltins, sourceChecks["builtin:${info.id}"]) { enabled ->
                     scope.launch {
                         vm.container.settingsRepo.setBuiltinSourceEnabled(info.id, enabled)
                         vm.toast("${info.name}已${if (enabled) "启用" else "停用"}")
@@ -519,7 +896,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
                 }) { Text("全部关闭", fontSize = 11.sp) }
             }
             BuiltinSourceCatalog.btProviders.forEach { info ->
-                BuiltinToggleRow(info, info.id !in disabledBuiltins) { enabled ->
+                BuiltinToggleRow(info, info.id !in disabledBuiltins, sourceChecks["builtin:${info.id}"]) { enabled ->
                     scope.launch {
                         vm.container.settingsRepo.setBuiltinSourceEnabled(info.id, enabled)
                         vm.toast("${info.name}已${if (enabled) "启用" else "停用"}")
@@ -527,7 +904,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text("番号类关键词优先开启 BTDig、BT4G、Torrent Kitty、Sukebei Nyaa、JavDB；不可达的源可关闭以缩短耗时。", fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("番号类关键词优先开启 BTDig、BT4G、Torrent Kitty、Sukebei Nyaa、JavDB；检测不可用的通道可关闭以缩短耗时。", fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -544,6 +921,8 @@ private fun SourceManagerTab(vm: MainViewModel) {
             }
         } else {
             sources.forEach { s ->
+                val check = sourceChecks[s.id]
+                val checking = s.id in checkingSourceIds
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -551,14 +930,27 @@ private fun SourceManagerTab(vm: MainViewModel) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TagBadge(s.type)
                                 TagBadge(if (s.enabled) "已启用" else "已禁用", if (s.enabled) FlowTokens.Green else MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (check != null) TagBadge(if (check.ok) "有效 ${check.count} 条" else "未返回", if (check.ok) FlowTokens.Green else FlowTokens.Amber)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(s.configJson, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            if (check != null) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    if (check.ok) "检测通过：${check.message} · ${check.elapsedMs}ms" else "检测：${check.message}",
+                                    fontSize = 10.5.sp,
+                                    color = if (check.ok) FlowTokens.Green else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Switch(checked = s.enabled, onCheckedChange = { scope.launch { vm.container.searchManager.update(s.copy(enabled = it)) } })
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(onClick = { checkSingleSource(s) }, enabled = !checking) { Text(if (checking) "检测中…" else "检测", fontSize = 12.sp) }
                         OutlinedButton(onClick = { editing = s }) { Text("编辑", fontSize = 12.sp) }
                         OutlinedButton(onClick = { scope.launch { vm.container.searchManager.delete(s.id); vm.toast("已删除搜索源") } }) { Text("删除", fontSize = 12.sp) }
                         OutlinedButton(onClick = {

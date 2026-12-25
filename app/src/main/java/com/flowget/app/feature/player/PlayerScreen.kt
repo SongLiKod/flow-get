@@ -3,6 +3,7 @@ package com.flowget.app.feature.player
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
@@ -73,6 +74,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -129,6 +133,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     var errorText by remember { mutableStateOf<String?>(null) }
     var prepared by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(1f) }
     var mirror by remember { mutableStateOf(false) }
@@ -210,6 +215,15 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         } else {
             pl.play()
         }
+    }
+
+    fun toggleFullscreen() {
+        val next = !isFullscreen
+        isFullscreen = next
+        applyPlayerFullscreen(activity, next)
+        try {
+            activity?.requestedOrientation = if (next) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } catch (_: Throwable) { }
     }
 
     fun buildSource(pl: ExoPlayer, currentTask: com.flowget.app.core.download.TaskSnapshot?, startMs: Long) {
@@ -411,6 +425,8 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     // 离开时保存历史与释放
     DisposableEffect(Unit) {
         onDispose {
+            try { applyPlayerFullscreen(activity, false) } catch (_: Throwable) { }
+            try { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } catch (_: Throwable) { }
             try {
                 val pos = player?.currentPosition ?: 0L
                 if (pos > 0) vm.container.appScope.launch(kotlinx.coroutines.Dispatchers.IO) { vm.container.playbackHistory.savePosition(mediaIdState.value, pos) }
@@ -731,6 +747,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                         playbackSpeed = player?.playbackParameters?.speed ?: 1f,
                         playlistSize = playlist.size,
                         playlistIndex = playlistIndex,
+                        isFullscreen = isFullscreen,
                         onPreviewSeek = { previewSeekMs = it },
                         onSeek = { target, beyond ->
                             if (beyond && isPartialProxy) vm.toast("只能拖动到已下载区间（当前可播 ${Formatters.duration(maxSeekMs)}）")
@@ -747,7 +764,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                             }
                         },
                         onOpenSpeed = { showSpeed = true },
-                        onRotate = { toggleOrientation(activity) },
+                        onToggleFullscreen = { toggleFullscreen() },
                         onPip = {
                             try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1076,11 +1093,19 @@ private fun mapOfNotNull(vararg pairs: Pair<String, String?>): Map<String, Strin
     return m
 }
 
-private fun toggleOrientation(activity: Activity?) {
+private fun applyPlayerFullscreen(activity: Activity?, fullscreen: Boolean) {
     val a = activity ?: return
     try {
-        val landscape = a.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        a.requestedOrientation = if (landscape) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val window = a.window
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+        }
     } catch (_: Throwable) { }
 }
 
