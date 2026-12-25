@@ -39,6 +39,9 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # 默认包列表含已下线的 tools，会导致 sdkmanager 报错退出
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Restore signing keystore
         env:
