@@ -74,12 +74,15 @@ interface BtTaskHandler {
     suspend fun resume(taskId: String) { }
     suspend fun remove(taskId: String, deleteFiles: Boolean)
     suspend fun setFileSelection(taskId: String, selected: List<Pair<Int, Int>>)
+    fun playableBytes(taskId: String): Long = 0L
+    suspend fun enableSequentialPreview(taskId: String) { }
 }
 
 data class BtUpdate(
     val doneBytes: Long, val totalBytes: Long, val downloadSpeed: Long, val uploadSpeed: Long,
     val uploadedBytes: Long, val peers: Int, val seeds: Int, val progress: Float, val state: String,
-    val filesDone: Map<Int, Long> = emptyMap()
+    val filesDone: Map<Int, Long> = emptyMap(),
+    val playableBytes: Long = 0L
 )
 
 class DownloadEngineImpl(
@@ -128,6 +131,7 @@ class DownloadEngineImpl(
         val chunkProgress = ConcurrentHashMap<Int, Long>()
         val chunkStates = ConcurrentHashMap<Int, String>()
         val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+        val chunkBounds = ConcurrentHashMap<Int, Pair<Long, Long>>()
         val persistMutex = Mutex()
         @Volatile var lastPersist = 0L
         @Volatile var singleStream: Boolean = false
@@ -427,7 +431,8 @@ class DownloadEngineImpl(
             }
             task = db.taskDao().getById(task.id) ?: return
             val plan = if (supportsRanges && totalSize > 0) {
-                ChunkPlanner.plan(task.id, totalSize, task.threads)
+                if (isPlayableMedia(task, mime)) ChunkPlanner.planStreaming(task.id, totalSize, task.threads)
+                else ChunkPlanner.plan(task.id, totalSize, task.threads)
             } else {
                 listOf(ChunkEntity(task.id, 0, 0, totalSize, 0, 0, "PENDING"))
             }
@@ -463,8 +468,10 @@ class DownloadEngineImpl(
                     // 远端文件已变化：放弃旧分片，从头规划，避免拼接损坏
                     try { partFile.delete() } catch (_: Throwable) { }
                     totalSize = data.totalSize
-                    chunks = if (supportsRanges && totalSize > 0) ChunkPlanner.plan(task.id, totalSize, task.threads)
-                    else listOf(ChunkEntity(task.id, 0, 0, totalSize, 0, 0, "PENDING"))
+                    chunks = if (supportsRanges && totalSize > 0) {
+                        if (isPlayableMedia(task, data.mimeType)) ChunkPlanner.planStreaming(task.id, totalSize, task.threads)
+                        else ChunkPlanner.plan(task.id, totalSize, task.threads)
+                    } else listOf(ChunkEntity(task.id, 0, 0, totalSize, 0, 0, "PENDING"))
                     db.chunkDao().deleteByTask(task.id)
                     db.chunkDao().insertAll(chunks)
                     if (totalSize > 0) {
@@ -504,11 +511,13 @@ class DownloadEngineImpl(
         rt.singleStream = singleStream
         rt.chunkProgress.clear()
         rt.chunkStates.clear()
+        rt.chunkBounds.clear()
         chunks.forEach { c ->
             rt.chunkProgress[c.chunkIndex] = c.done
             rt.chunkStates[c.chunkIndex] = c.state
+            rt.chunkBounds[c.chunkIndex] = c.start to c.end
         }
-        rt.playableEnd = ResumeCoordinator.playableEnd(chunks)
+        rt.playableEnd = if (isPlayableMedia(task, mime)) contiguousPrefixFromChunks(chunks) else ResumeCoordinator.playableEnd(chunks)
 
         val doneTotal = chunks.sumOf { c ->
             if (c.end >= 0) c.done.coerceAtMost(c.end - c.start) else c.done
@@ -525,6 +534,7 @@ class DownloadEngineImpl(
             db.chunkDao().insert(chunks[0])
             rt.chunkProgress.clear(); rt.chunkProgress[0] = 0
             rt.chunkStates.clear(); rt.chunkStates[0] = "PENDING"
+            rt.chunkBounds.clear(); rt.chunkBounds[0] = 0L to totalSize
             rt.singleStream = true
             try { if (partFile.exists()) partFile.delete(); if (totalSize > 0) { RandomAccessFile(partFile, "rw").use { it.setLength(totalSize) } } } catch (_: Throwable) { }
         }
@@ -537,7 +547,8 @@ class DownloadEngineImpl(
                     val size = if (c.end >= 0) c.end - c.start else -1
                     size < 0 || c.done < size
                 }
-                pending.map { chunk ->
+                val ordered = if (isPlayableMedia(task, mime)) ChunkPlanner.orderForPlayback(pending) else pending
+                ordered.map { chunk ->
                     async {
                         semaphore.withPermit {
                             downloadChunk(task, rt, chunk, totalSize, partFile, chunksFile, headers)
@@ -557,6 +568,7 @@ class DownloadEngineImpl(
             db.chunkDao().insert(single)
             rt.chunkProgress.clear(); rt.chunkProgress[0] = 0
             rt.chunkStates.clear(); rt.chunkStates[0] = "PENDING"
+            rt.chunkBounds.clear(); rt.chunkBounds[0] = 0L to totalSize
             if (totalSize > 0) RandomAccessFile(partFile, "rw").use { it.setLength(totalSize) }
             updateTaskField(task.id) { it.copy(doneBytes = 0) }
             writeChunksJson(chunksFile, listOf(single))
@@ -758,17 +770,90 @@ class DownloadEngineImpl(
 
     private fun updatePlayable(rt: Runtime) {
         var end = 0L
-        val indices = rt.chunkProgress.keys.sorted()
-        for (idx in indices) {
-            val done = rt.chunkProgress[idx] ?: 0
-            // 需要 start 才能算绝对位置；简化：从 0 顺序累加，分片按顺序连续
-            end += done
-            if (rt.chunkStates[idx] != "DONE" && !rt.singleStream) {
-                // 若当前分片未完成，可播区间到此为止（若后续乱序完成不能越过缺口）
-                break
+        val bounds = rt.chunkBounds.entries.sortedBy { it.key }
+        if (bounds.isEmpty()) {
+            // 兼容未记录 bounds 的旧运行时
+            val indices = rt.chunkProgress.keys.sorted()
+            for (idx in indices) {
+                val done = rt.chunkProgress[idx] ?: 0
+                end += done
+                if (rt.chunkStates[idx] != "DONE" && !rt.singleStream) break
             }
+            rt.playableEnd = end
+            return
+        }
+        for ((idx, bound) in bounds) {
+            val done = (rt.chunkProgress[idx] ?: 0L).coerceAtLeast(0)
+            if (done <= 0) break
+            val size = if (bound.second >= 0) bound.second - bound.first else -1L
+            if (bound.first > end) break
+            val chunkDone = if (size >= 0) done.coerceAtMost(size) else done
+            end = maxOf(end, bound.first + chunkDone)
+            if (size >= 0 && chunkDone < size) break
         }
         rt.playableEnd = end
+    }
+
+    private fun isPlayableMedia(task: TaskEntity, mime: String? = task.mimeType): Boolean {
+        val m = mime?.lowercase().orEmpty()
+        if (m.startsWith("video/") || m.startsWith("audio/")) return true
+        val ext = task.name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("mp4", "mkv", "webm", "mov", "flv", "ts", "m4v", "3gp", "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus")
+    }
+
+    private fun contiguousPrefixFromChunks(chunks: List<ChunkEntity>): Long {
+        var end = 0L
+        for (c in chunks.sortedBy { it.chunkIndex }) {
+            val size = if (c.end >= 0) c.end - c.start else -1L
+            if (c.done <= 0) break
+            if (c.start > end) break
+            val done = if (size >= 0) c.done.coerceAtMost(size) else c.done
+            end = maxOf(end, c.start + done)
+            if (size >= 0 && done < size) break
+        }
+        return end
+    }
+
+    /** 当前任务所有已下载字节区间（合并相邻区间），供本地代理边下边播按任意 Range 读取。 */
+    fun downloadedRanges(taskId: String): List<LongRange> {
+        val raw = mutableListOf<LongRange>()
+        val rt = runtimes[taskId]
+        if (rt != null && rt.chunkBounds.isNotEmpty()) {
+            for ((idx, bound) in rt.chunkBounds.entries) {
+                val done = (rt.chunkProgress[idx] ?: 0L).coerceAtLeast(0)
+                if (done <= 0) continue
+                val size = if (bound.second >= 0) bound.second - bound.first else -1L
+                val len = if (size >= 0) done.coerceAtMost(size) else done
+                if (len > 0) raw.add(bound.first until (bound.first + len))
+            }
+        } else {
+            val chunks = try { kotlinx.coroutines.runBlocking { db.chunkDao().getByTask(taskId) } } catch (_: Throwable) { emptyList() }
+            for (c in chunks) {
+                val done = c.done.coerceAtLeast(0)
+                if (done <= 0) continue
+                val size = if (c.end >= 0) c.end - c.start else -1L
+                val len = if (size >= 0) done.coerceAtMost(size) else done
+                if (len > 0) raw.add(c.start until (c.start + len))
+            }
+        }
+        if (raw.isEmpty()) return emptyList()
+        val sorted = raw.sortedBy { it.first }
+        val merged = mutableListOf<LongRange>()
+        for (r in sorted) {
+            if (merged.isEmpty()) { merged.add(r); continue }
+            val last = merged.last()
+            if (r.first <= last.last + 1) {
+                val newEnd = maxOf(last.last, r.last)
+                merged[merged.lastIndex] = last.first..newEnd
+            } else merged.add(r)
+        }
+        return merged
+    }
+
+    fun btPlayableBytes(taskId: String): Long = btHandler?.playableBytes(taskId) ?: 0L
+
+    suspend fun enableBtSequentialPreview(taskId: String) {
+        try { btHandler?.enableSequentialPreview(taskId) } catch (_: Throwable) { }
     }
 
     private suspend fun persistProgress(
@@ -996,7 +1081,11 @@ class DownloadEngineImpl(
         updateTaskField(task.id) { it.copy(status = TaskState.CONNECTING.name, errorCode = null, updatedAt = now()) }
         val result = handler.runTask(task) { update ->
             rt.totalSize = update.totalBytes
-            rt.playableEnd = if (task.seqDownload) estimatePlayable(update) else 0
+            rt.playableEnd = when {
+                update.playableBytes > 0 -> update.playableBytes
+                task.seqDownload -> estimatePlayable(update)
+                else -> 0L
+            }
             rt.currentSpeed = update.downloadSpeed
             rt.bytesCounter.set(update.doneBytes)
             val st = when (update.state) {

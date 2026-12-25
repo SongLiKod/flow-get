@@ -6,3 +6,5 @@ local.properties
 *.iml
 .idea/
 app/flowget-release.jks
+
+tmp/

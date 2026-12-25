@@ -107,11 +107,9 @@ class LocalProxyServer(
         }
         if (task.typeEnum() == TaskType.BT) {
             val info = resolveBtFileInfo(task) ?: return 0
-            val fromEntity = info.entity?.doneBytes ?: 0L
-            if (fromEntity > 0) return fromEntity.coerceIn(0L, info.size)
-            val total = task.size.coerceAtLeast(1)
-            val ratio = task.doneBytes.toDouble() / total
-            return (info.size * ratio).toLong().coerceIn(0L, info.size)
+            val contiguous = engine.btPlayableBytes(taskId)
+            if (contiguous > 0) return contiguous.coerceIn(0L, info.size)
+            return 0L
         }
         val rtEnd = engine.playableEnd(taskId)
         if (rtEnd > 0) return rtEnd
@@ -228,65 +226,109 @@ class LocalProxyServer(
                 }
             }
             val src = source ?: run { sendError(socket, 503, "No Data Yet"); return }
-            var playableEnd = src.playableEnd
-            if (!src.completed) {
-                val rangeHeader0 = headers["range"]
-                val (reqStart, _) = parseRange(rangeHeader0, src.totalLength)
-                if (reqStart >= playableEnd) {
-                    // 触发等待未下载区间（最多 10 秒）
-                    var waited = 0
-                    while (waited < 10_000 && running.get()) {
-                        delay(250)
-                        waited += 250
-                        val newEnd = playableEnd(taskId)
-                        if (newEnd > reqStart) { playableEnd = newEnd; break }
-                        val t = db.taskDao().getById(taskId)
-                        if (t == null || t.status == TaskState.FAILED.name || t.status == TaskState.DELETED.name) break
-                    }
-                    val latest = playableEnd(taskId)
-                    playableEnd = maxOf(playableEnd, latest)
-                    if (reqStart >= playableEnd) { sendError(socket, 503, "Not Downloaded Yet"); return }
-                }
-            }
-            val availableEnd = if (src.completed) src.totalLength else minOf(playableEnd, src.totalLength)
             val rangeHeader = headers["range"]
             val (start, endRaw) = parseRange(rangeHeader, src.totalLength)
-            if (start >= availableEnd) { sendError(socket, 416, "Range Not Satisfiable"); return }
-            val end = minOf(endRaw, availableEnd - 1).let { if (it < start) start else it }
+            val end = if (rangeHeader == null) src.totalLength - 1 else endRaw.coerceIn(start, src.totalLength - 1)
+            if (start < 0 || start >= src.totalLength) { sendError(socket, 416, "Range Not Satisfiable"); return }
+
+            // 等待请求起点所在区间可读（下载进行中允许短暂等待新分片写入）
+            var ranges = availableRanges(taskId, src)
+            val waitBegin = System.currentTimeMillis()
+            while (contiguousEndFrom(ranges, start) <= start) {
+                val nowTask = db.taskDao().getById(taskId)
+                if (nowTask == null || nowTask.status == TaskState.DELETED.name || nowTask.status == TaskState.FAILED.name) {
+                    sendError(socket, 503, "Not Downloaded Yet"); return
+                }
+                if (System.currentTimeMillis() - waitBegin > 15_000) {
+                    sendError(socket, 503, "Not Downloaded Yet"); return
+                }
+                delay(150)
+                ranges = availableRanges(taskId, src)
+            }
+
             val length = end - start + 1
             val output = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
-            val partial = rangeHeader != null || availableEnd < src.totalLength
-            val status = if (partial) "206 Partial Content" else "200 OK"
+            val hasRange = rangeHeader != null
+            val status = if (hasRange) "206 Partial Content" else "200 OK"
             val response = buildString {
                 append("HTTP/1.1 $status\r\n")
                 append("Content-Type: ${src.mime}\r\n")
                 append("Accept-Ranges: bytes\r\n")
                 append("Content-Length: $length\r\n")
-                if (partial) append("Content-Range: bytes $start-$end/${src.totalLength}\r\n")
+                if (hasRange) append("Content-Range: bytes $start-$end/${src.totalLength}\r\n")
                 append("Access-Control-Allow-Origin: *\r\n")
-                append("Connection: close\r\n\r\n")
+                append("Connection: close\r\n")
+                append("Cache-Control: no-store\r\n\r\n")
             }
             output.write(response.toByteArray(Charsets.ISO_8859_1))
-            if (method != "HEAD" && length > 0) {
-                RandomAccessFile(src.file, "r").use { raf ->
-                    raf.seek(start)
-                    var remaining = length
-                    val buf = ByteArray(64 * 1024)
-                    while (remaining > 0) {
-                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                        val n = try { raf.read(buf, 0, toRead) } catch (_: Throwable) { -1 }
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        remaining -= n
-                    }
-                }
-            }
             output.flush()
+            if (method == "HEAD" || length <= 0) return
+
+            var raf: RandomAccessFile? = null
+            try {
+                raf = RandomAccessFile(src.file, "r")
+                raf.seek(start)
+                var pos = start
+                val buf = ByteArray(64 * 1024)
+                var lastDataAt = System.currentTimeMillis()
+                var lastRangeCheck = 0L
+                var availableEnd = contiguousEndFrom(ranges, pos)
+                while (pos <= end && running.get() && scope.isActive) {
+                    val now = System.currentTimeMillis()
+                    if (pos >= availableEnd || now - lastRangeCheck > 250) {
+                        lastRangeCheck = now
+                        ranges = availableRanges(taskId, src)
+                        availableEnd = contiguousEndFrom(ranges, pos)
+                    }
+                    if (pos >= availableEnd) {
+                        val nowTask = db.taskDao().getById(taskId)
+                        if (nowTask == null || nowTask.status == TaskState.DELETED.name || nowTask.status == TaskState.FAILED.name) break
+                        if (nowTask.status == TaskState.COMPLETED.name) {
+                            availableEnd = src.totalLength
+                        } else if (now - lastDataAt > 20_000) {
+                            break
+                        } else {
+                            delay(120)
+                            continue
+                        }
+                    }
+                    val toSend = minOf(availableEnd - pos, (end - pos + 1), buf.size.toLong()).toInt()
+                    if (toSend <= 0) { delay(80); continue }
+                    val n = try { raf.read(buf, 0, toSend) } catch (_: Throwable) { -1 }
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    output.flush()
+                    pos += n
+                    lastDataAt = System.currentTimeMillis()
+                }
+            } finally {
+                try { raf?.close() } catch (_: Throwable) { }
+            }
         } catch (t: Throwable) {
             FLog.d("PROXY", "client error: ${t.message}")
         } finally {
             try { socket.close() } catch (_: Throwable) { }
         }
+    }
+
+    private suspend fun availableRanges(taskId: String, src: ResolvedSource): List<LongRange> {
+        if (src.completed) return listOf(0L until src.totalLength.coerceAtLeast(1))
+        val task = db.taskDao().getById(taskId)
+        if (task?.status == TaskState.COMPLETED.name) return listOf(0L until src.totalLength.coerceAtLeast(1))
+        return if (task?.typeEnum() == TaskType.BT) {
+            val end = playableEnd(taskId).coerceIn(0L, src.totalLength)
+            if (end > 0) listOf(0L until end) else emptyList()
+        } else {
+            engine.downloadedRanges(taskId).filter { it.last >= 0 }
+        }
+    }
+
+    private fun contiguousEndFrom(ranges: List<LongRange>, pos: Long): Long {
+        for (r in ranges) {
+            if (pos in r) return r.last + 1
+            if (r.first > pos) break
+        }
+        return pos
     }
 
     private fun parseRange(header: String?, total: Long): Pair<Long, Long> {

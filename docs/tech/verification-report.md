@@ -6,13 +6,23 @@
 | 检查项 | 命令 | 结果 |
 |---|---|---|
 | Kotlin 编译 | `./gradlew :app:compileDebugKotlin` | 通过 |
-| 单元测试（25 项） | `./gradlew :app:testDebugUnitTest` | 通过（25/25） |
+| 单元测试（26 项） | `./gradlew :app:testDebugUnitTest` | 通过（26/26） |
 | Debug APK | `./gradlew :app:assembleDebug` | 通过（app-debug.apk，含 arm64-v8a/armeabi-v7a/x86_64 libtorrent4j.so） |
 | Release APK（签名） | `./gradlew :app:assembleRelease` | 通过（签名 APK 输出到 `dist/`，版本号取自 `version.properties`） |
 | 原生库/资产检查 | `unzip -l app-*.apk` | 3 个 ABI 的 libtorrent4j.so、assets/adapters 配置、assets/legal 均包含 |
 | Manifest 检查 | `aapt dump badging/permissions` | 包名 com.flowget.app、versionCode/versionName 取自 version.properties、minSdk 26、targetSdk 35；服务/接收器/FileProvider 已声明 |
 
 **说明：**本环境无 Android 模拟器/实体设备，未执行仪器/UI 自动化测试；已执行编译、JVM 单测、APK 构建与 Manifest/APK 结构检查。
+
+## 0.8 v1.2.1 边下边播容器解析失败修复（2026-12-25）
+- 复核问题：下载进度 20% 时点击边下边播出现 `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED: Source error`。
+- 根因：旧分片规划对大文件使用大分片且 8 连接均匀并行，连续可播前缀增长极慢（20% 总进度时前缀可能不足一个 moov/atom）；本地代理只按前缀截断返回 206，拒绝尾部 Range，并把截断响应当作完整响应，播放器解析 MP4 容器失败；BT 任务未开顺序下载且用文件总进度估算可播区间，稀疏缺口被误判为可播数据。
+- 修复：
+  - `ChunkPlanner.planStreaming/orderForPlayback`：媒体任务按约 300 片规划（32KB–32MB），调度顺序为头部 1 片 + 尾部 2 片 + 其余顺序分片，保证前缀快速增长并优先获取末尾 moov。
+  - `DownloadEngineImpl.downloadedRanges()`：按运行时/数据库分片记录合并所有已下载字节区间；`LocalProxyServer` 重写为按 Range 流式响应任意已下载区间，等待未完成分片写入，使用完整 Content-Range/Content-Length 持续输出，不再截断关闭。
+  - `BtEngine`：开启边下边播自动设置 sequential_download；依据 piece bitfield 与文件偏移计算选中文件连续完成分片字节数，代理仅服务真实连续前缀。
+  - `PlayerScreen`：BT 播放自动请求顺序下载；下载中解析错误自动重试最多 2 次并更新提示文案。
+- 验证：新增 `ChunkPlanner` 流媒体分片与头尾排序单测；全套 26 项 JVM 单测通过；真机边下边播回归待执行。
 
 ## 0.9 v1.2.0 搜索聚合通道修复（2026-12-25）
 - 复核问题：搜索页默认仅执行搜索引擎网页结果，网盘与 BT 分组经常为空；摘要中网盘链接提取不完整、提取码进入解析页丢失；公共 BT 索引对中文关键词返回默认榜单。
@@ -62,7 +72,7 @@
 ## 2. 需求覆盖统计
 - FR 需求条目：81 条均有对应代码路径；设备/网络/站点依赖项以第 1.1 节“仍需真机验证”为准，不宣称已在本环境全部实测通过
 - DEV 开发功能条目：144 项均有对应实现文件与入口；工程采用单模块 + AppContainer 手工装配，等价覆盖文档模块职责
-- 单测：25 项通过（解析器/状态机/分片/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识）
+- 单测：26 项通过（解析器/状态机/分片/流媒体小分片与头尾顺序/续传对账/重试/脱敏/校验/错误分类/限速器/HLS 媒体序号与 DRM/请求头/可播区间/360 搜索解析/网盘提取/英文别名/内置通道标识）
 - 合规：DRM 不破解、网盘访问边界、无广告/追踪 SDK、首启版权与隐私同意；搜索默认启用内置公开网页检索，不预装资源站点
 - 安全修正：下载/探测强制 identity 编码；签名口令不再硬编码在构建脚本；存储与日志脱敏规则保持不变
 ## 3. FR 需求逐条实现映射

@@ -50,6 +50,8 @@ class BtEngine(
     private var session: SessionManager? = null
     private var initFailed = false
     private val handles = ConcurrentHashMap<String, TorrentHandle>() // taskId -> handle
+    private val torrentInfos = ConcurrentHashMap<String, TorrentInfo>() // taskId -> metadata
+    private val playablePrefix = ConcurrentHashMap<String, Long>() // taskId -> 连续可播字节数
     private val infoHashes = ConcurrentHashMap<String, Sha1Hash>() // taskId -> sha1
     private val torrentFiles = ConcurrentHashMap<String, File>() // taskId -> .torrent path
     private val stopSeeding = ConcurrentHashMap.newKeySet<String>()
@@ -138,6 +140,8 @@ class BtEngine(
 
             val infoHash: Sha1Hash = torrentInfo.infoHash()
             infoHashes[task.id] = infoHash
+            torrentInfos[task.id] = torrentInfo
+            playablePrefix.putIfAbsent(task.id, 0L)
 
             var files = db.btDao().getFiles(task.id)
             if (files.isEmpty()) {
@@ -215,12 +219,14 @@ class BtEngine(
                     val fileProgress = try { handle.fileProgress() } catch (_: Throwable) { LongArray(0) }
                     val map = mutableMapOf<Int, Long>()
                     files.forEachIndexed { idx, f -> if (idx < fileProgress.size) map[f.fileIndex] = fileProgress[idx] }
+                    val playable = computeContiguousPlayable(torrentInfo, files, handle, status)
+                    playablePrefix[task.id] = playable
                     onUpdate(
                         BtUpdate(
                             doneBytes = done, totalBytes = totalWanted, downloadSpeed = status.downloadRate().toLong(),
                             uploadSpeed = status.uploadRate().toLong(), uploadedBytes = status.totalUpload().coerceAtLeast(0),
                             peers = status.numPeers(), seeds = status.numSeeds(), progress = progress,
-                            state = stateName, filesDone = map
+                            state = stateName, filesDone = map, playableBytes = playable
                         )
                     )
                     // 节点快照（每 2 秒）
@@ -345,6 +351,48 @@ class BtEngine(
         return wifi && charging
     }
 
+    /** 计算当前选中最大文件从文件头开始的连续完整分片字节数，避免把稀疏缺口误判为可播数据。 */
+    private fun computeContiguousPlayable(
+        info: TorrentInfo,
+        files: List<BtFileEntity>,
+        handle: TorrentHandle,
+        status: TorrentStatus
+    ): Long {
+        val target = files.filter { it.selected }.sortedByDescending { it.size }.firstOrNull()
+            ?: files.maxByOrNull { it.size } ?: return 0L
+        val idx = target.fileIndex
+        val fs = info.files()
+        if (idx < 0 || idx >= fs.numFiles()) return 0L
+        val fileSize = fs.fileSize(idx)
+        if (fileSize <= 0) return 0L
+        val firstPiece = fs.pieceIndexAtFile(idx)
+        val lastPiece = fs.lastPieceIndexAtFile(idx)
+        val pieces = try {
+            val p = status.pieces()
+            if (p.size() > 0) p else handle.status(TorrentHandle.QUERY_PIECES).pieces()
+        } catch (_: Throwable) { null }
+        if (pieces == null || pieces.size() == 0) return 0L
+        if (firstPiece < 0 || firstPiece >= pieces.size() || !pieces.getBit(firstPiece)) return 0L
+        var missing = -1
+        for (p in firstPiece..lastPiece) {
+            if (p >= pieces.size() || !pieces.getBit(p)) { missing = p; break }
+        }
+        if (missing < 0) return fileSize
+        val pieceLength = info.pieceLength().toLong().coerceAtLeast(1L)
+        val fileStart = fs.fileOffset(idx)
+        val endOffset = missing.toLong() * pieceLength - fileStart
+        return endOffset.coerceIn(0L, fileSize)
+    }
+
+    override fun playableBytes(taskId: String): Long = playablePrefix[taskId] ?: 0L
+
+    override suspend fun enableSequentialPreview(taskId: String) {
+        val handle = handles[taskId] ?: return
+        try {
+            handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        } catch (t: Throwable) { FLog.w("BT", "enable sequential failed: ${t.message}") }
+    }
+
     private fun determineOutputPath(info: TorrentInfo, saveDir: File, files: List<BtFileEntity>): String {
         val fs = info.files()
         if (fs.numFiles() == 1) return File(saveDir, fs.filePath(0)).absolutePath
@@ -367,6 +415,8 @@ class BtEngine(
         pausedTasks.add(taskId)
         stopSeeding.add(taskId)
         val handle = handles.remove(taskId)
+        torrentInfos.remove(taskId)
+        playablePrefix.remove(taskId)
         val hash = infoHashes.remove(taskId)
         if (handle != null) {
             try {

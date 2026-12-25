@@ -78,6 +78,22 @@ class CoreLogicTest {
         assertTrue(cs >= 512L * 1024 && cs <= 64L * 1024 * 1024)
     }
 
+    @Test fun chunkPlanner_streamingChunksCoverFileAndPrioritizeHeadTail() {
+        val total = 100L * 1024 * 1024
+        val chunks = ChunkPlanner.planStreaming("s1", total, 8)
+        assertTrue(chunks.size in 200..320)
+        assertEquals(0L, chunks.first().start)
+        assertEquals(total, chunks.last().end)
+        assertEquals(total, chunks.sumOf { it.end - it.start })
+        val ordered = ChunkPlanner.orderForPlayback(chunks)
+        assertEquals(chunks.first().chunkIndex, ordered[0].chunkIndex)
+        assertEquals(chunks.last().chunkIndex, ordered[1].chunkIndex)
+        assertEquals(chunks[chunks.size - 2].chunkIndex, ordered[2].chunkIndex)
+        assertEquals(chunks.size, ordered.map { it.chunkIndex }.distinct().size)
+        val small = ChunkPlanner.planStreaming("s2", 1000L * 1024, 8)
+        assertEquals(1000L * 1024, small.sumOf { it.end - it.start })
+    }
+
     @Test fun resumeCoordinator_reconcilesActualFileLength() {
         val file = File.createTempFile("flowget_part", ".part")
         try {

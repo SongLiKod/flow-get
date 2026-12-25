@@ -150,6 +150,8 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     var castDevice by remember { mutableStateOf<DlnaDevice?>(null) }
     var pendingPosition by remember { mutableStateOf(0L) }
     var tracks by remember { mutableStateOf<Tracks?>(null) }
+    var autoRetryCount by remember { mutableStateOf(0) }
+    var btSequentialRequested by remember { mutableStateOf(false) }
 
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -253,6 +255,29 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     // 准备/切换源
     val completedKey = task?.status == TaskState.COMPLETED.name
     val taskReady = task != null
+    // BT 边下边播：动态开启顺序下载，优先补齐文件头部连续分片
+    LaunchedEffect(taskId, task?.type, completedKey) {
+        val t = task
+        if (!btSequentialRequested && taskId != null && t?.type == "BT" && t.status != TaskState.COMPLETED.name) {
+            btSequentialRequested = true
+            try { vm.engine.enableBtSequentialPreview(taskId) } catch (_: Throwable) { }
+        }
+    }
+    // 边下边播遇到容器解析错误时，下载继续进行期间自动重试（最多 2 次）
+    LaunchedEffect(errorText) {
+        val t = task
+        if (errorText != null && autoRetryCount < 2 && taskId != null && t != null &&
+            t.status != TaskState.COMPLETED.name && t.status != TaskState.FAILED.name && t.status != TaskState.DELETED.name && t.status != TaskState.PAUSED.name) {
+            delay(1600)
+            val latest = try { vm.engine.getTask(taskId) } catch (_: Throwable) { null }
+            if (latest != null && latest.status != TaskState.FAILED.name && latest.status != TaskState.DELETED.name && latest.status != TaskState.PAUSED.name) {
+                autoRetryCount++
+                errorText = null
+                prepared = false
+                player?.let { buildSource(it, t, positionMs) }
+            }
+        }
+    }
     LaunchedEffect(player, taskId, taskReady, completedKey, path, subtitleUri) {
         val pl = player ?: return@LaunchedEffect
         val t = task
@@ -446,7 +471,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                     Text("播放失败", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                     Text(err, color = Color(0xFFFFB4B4), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
                     if (currentTask?.status != TaskState.COMPLETED.name) {
-                        Text("边下边播需等待文件头部与已下载区间就绪，可稍后重试或等待下载完成。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
+                        Text("播放器已优先下载文件头部与尾部元数据；若视频尚未启用快速启动（moov 在文件末尾），可等待下载继续或完成后播放。", color = Color(0xFFAFC0D8), fontSize = 11.5.sp, lineHeight = 16.sp)
                     }
                     Spacer(Modifier.height(16.dp))
                     FlowGradientButton(
