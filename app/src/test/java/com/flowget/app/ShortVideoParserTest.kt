@@ -38,4 +38,18 @@ class ShortVideoParserTest {
         assertTrue(parsed.qualities[1].label.contains("水印"))
         assertTrue(parsed.watermarkFree)
     }
+
+    @Test fun douyinPage_doesNotTreatSharePageUrlAsVideoQuality() = runBlocking {
+        val html = """
+            <html><head><title>宝宝 #日常自拍分享 - 抖音</title></head>
+            <body><script>window._ROUTER_DATA={"url":"https:\u002F\u002Fwww.iesdouyin.com\u002Fshare\u002Fvideo\u002F7723184702773194850\u002F?region=CN",
+            "video":{"play_addr":{"uri":"v0d00fg","url_list":["https:\u002F\u002Faweme.snssdk.com\u002Faweme\u002Fv1\u002Fplaywm\u002F?video_id=v0d00fg&ratio=720p&line=0"]}}}</script></body></html>
+        """.trimIndent()
+        val adapter = GenericPageAdapter("douyin", "抖音", "1.2", listOf("douyin.com", "iesdouyin.com"))
+        val parsed = adapter.parse("https://www.iesdouyin.com/share/video/7723184702773194850/", html)!!
+        assertEquals(2, parsed.qualities.size)
+        assertTrue(parsed.qualities.none { it.url.contains("/share/") })
+        assertEquals("https://aweme.snssdk.com/aweme/v1/play/?video_id=v0d00fg&ratio=720p&line=0", parsed.qualities[0].url)
+        assertEquals("https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg&ratio=720p&line=0", parsed.qualities[1].url)
+    }
 }

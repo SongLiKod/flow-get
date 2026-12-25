@@ -137,8 +137,14 @@ open class GenericPageAdapter(
         return null
     }
 
-    private fun looksVideo(u: String): Boolean = (u.contains(".mp4", true) || u.contains(".m3u8", true) || u.contains("/video/", true) ||
-        u.contains("video_id", true) || u.contains("playwm", true) || u.contains("/v1/play", true)) && !u.contains(".js", true)
+    private fun looksVideo(u: String): Boolean {
+        val lower = u.lowercase()
+        if (lower.contains(".js") || lower.contains(".html")) return false
+        // 分享页地址本身含 /share/video/ 等路径，不能被误判为视频直链
+        if (lower.contains("/share/")) return false
+        return lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains("/video/") ||
+            lower.contains("video_id") || lower.contains("playwm") || lower.contains("/v1/play")
+    }
 }
 
 object AdapterRegistry {
