@@ -421,12 +421,34 @@ fun TaskDetailScreen(vm: MainViewModel, taskId: String, onBack: () -> Unit, onPl
             }
 
             SectionCard(title = "快捷操作") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { showRename = true }) { Text("重命名") }
-                    OutlinedButton(onClick = { showMove = true }) { Text("移动目录") }
-                    OutlinedButton(onClick = { showTag = true }) { Text("标签") }
-                    OutlinedButton(onClick = { showHeaders = true }) { Text("请求头/Cookie") }
-                    OutlinedButton(onClick = { showDelete = true }) { Text("删除任务", color = MaterialTheme.colorScheme.error) }
+                val quickActions = listOf(
+                    "重命名" to { showRename = true },
+                    "移动目录" to { showMove = true },
+                    "标签" to { showTag = true },
+                    "请求头/Cookie" to { showHeaders = true }
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    quickActions.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { (label, action) ->
+                                OutlinedButton(
+                                    onClick = action,
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+                                ) {
+                                    Text(label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showDelete = true },
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("删除任务", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))

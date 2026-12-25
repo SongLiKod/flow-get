@@ -8,8 +8,8 @@
   - `core.bt`：Bencode、TorrentParser、MagnetParser、BtEngine（libtorrent4j）、RssEngine
   - `core.sniffer`：MediaSniffer、MediaResolver、HlsParser、DashParser、ShortVideoParser/AdapterRegistry、AigcExtractor、MediaAggregator 逻辑
   - `core.media`：MediaDownloader（HLS/DASH 分片下载/合并/字幕/直播录制）、TsMerger、Muxer、AudioExtractor、SubtitleHandler、MediaProbe、MediaTypeResolver、ScreenRecordService
-  - `core.search`：ConfigurableSearchSource、SearchAggregator、SearchSourceManager、ImageSearchEngine
-  - `core.player`：LocalProxyServer、PlayableRange、PartFileDataSource、PlaybackHistory、AudioPlaybackService、CastController、SubtitleSearch
+  - `core.search`：BuiltinSourceCatalog（内置网页/网盘/BT 多通道）、ConfigurableSearchSource、SearchAggregator、SearchSourceManager、ImageSearchEngine
+  - `core.player`：LocalProxyServer、PlayableRange、PartFileDataSource、PlaybackHistory、AudioPlaybackService、CastController、SubtitleSearch；`feature.player`：PlayerScreen、PlayerControls（自绘进度条与响应式控制层）、PlayerSettingsSheet（播放设置底部面板与倍速选择）
   - `core.file`：FileOpener、StorageStatsCalculator、Cleaner、HashUtil、Deduper、VaultStore/VaultAuth/VaultMigrator、ArchiveExtractor
   - `core.netdisk`：NetdiskRecognizer、NetdiskAuthStore（Keystore AES-GCM）、NetdiskService
   - `core.task`：DownloadNotifier、ActionReceiver、ClipboardHelper、IntentLinkParser、DownloadWidgetProvider、TaskBackup、UsageStats、Diagnostics、CrashGuard
@@ -25,7 +25,7 @@
 - **嗅探与流媒体**：WebView `shouldInterceptRequest` + JS 注入 hook XHR/fetch/createObjectURL/MediaSource；HlsParser 完整解析主/媒体清单、多码率、AES-128 密钥与 IV、EXT-X-MAP、字幕/音轨、DRM 标记；DashParser 解析 MPD/SegmentTemplate/SegmentTemplate Timeline/SegmentList/音视频/字幕轨道与 ContentProtection；MediaResolver 聚合清晰度并估算大小；MediaDownloader 4 并发分片、单分片重试、AES-128 合法解密、TS 顺序拼接、DASH 音视频使用 MediaExtractor+MediaMuxer 无重编码合轨、纯音频导出 m4a、字幕保存、直播流滚动录制与停止保存。
 - **边下边播**：LocalProxyServer 仅绑定 127.0.0.1 随机端口 + token 校验，支持 HEAD/Range 206，未下载区间触发等待（最多 10s 后 503）；PlayableRange 依据分片连续位图计算可播区间；ExoPlayer 通过代理播放 `.part` / BT 文件 / 已完成文件，自定义手势、倍速、字幕、投屏、后台音频、睡眠定时、PiP。
 - **私密空间**：Android Keystore AES-256 主密钥包裹随机数据密钥；文件 4MB 分块 AES-256-GCM（每块随机 IV 存前缀），PBKDF2WithHmacSHA256 12 万次校验密码并带失败锁定；迁移先写 migration 日志与临时文件再原子 rename，断电可恢复；`.nomedia` + FLAG_SECURE + 退出自动锁定。
-- **合规**：DRM/受保护内容标记不可下载；网盘不绕过提取码/登录/限速；搜索源默认留空由用户自行添加；不集成广告/追踪 SDK。
+- **合规**：DRM/受保护内容标记不可下载；网盘不绕过提取码/登录/限速；内置公开搜索/索引通道可在源管理逐项启停，自定义源由用户自行添加；不集成广告/追踪 SDK。
 
 ## 3. 界面设计
 - 全局采用自研「汇流 · 流光」视觉语言：深海蓝 `#146EF5` + 流光青 `#12C8B8` 渐变主色，暖琥珀 `#F59E0B` 作为提示强调；浅色背景 `#F2F6FC` / 深色 `#070D18`，页面叠加柔光渐变背景；卡片 20–22dp 圆角 + 1dp 细边 + 轻阴影；流线品牌标识贯穿启动页、顶部大标题、播放器水印与 Dock 选中态。

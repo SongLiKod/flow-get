@@ -1,6 +1,5 @@
 package com.flowget.app.core.sniffer
 
-import android.net.Uri
 import com.flowget.app.core.common.ErrorCode
 import com.flowget.app.core.common.FeatureFlags
 import com.flowget.app.core.common.FlowResult
@@ -41,8 +40,9 @@ open class GenericPageAdapter(
     override fun matches(host: String): Boolean = domains.any { host.equals(it, true) || host.endsWith(".$it", true) }
 
     override suspend fun parse(url: String, html: String): ShortVideoResult? {
-        val unescaped = html.replace("\\u0026", "&").replace("\\/", "/").replace("\\\"", "\"")
-        val title = meta(unescaped, "og:title") ?: Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE).find(unescaped)?.groupValues?.get(1)?.trim() ?: ""
+        val unescaped = decodeEscaped(html)
+        val title = (meta(unescaped, "og:title") ?: Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE).find(unescaped)?.groupValues?.get(1)?.trim() ?: "")
+            .removeSuffix(" - 抖音").trim()
         val cover = meta(unescaped, "og:image") ?: Regex("\"cover\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1)?.replace("\\u0026", "&") ?: ""
         val author = Regex("\"nickname\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1)
             ?: Regex("\"author\"\\s*:\\s*\"([^\"]+)\"").find(unescaped)?.groupValues?.get(1) ?: ""
@@ -70,10 +70,29 @@ open class GenericPageAdapter(
         val audio = LinkedHashSet<String>()
         Regex("https?://[^\"'\\s<>]+?\\.(?:mp3|m4a|aac)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE).findAll(unescaped).forEach { audio.add(it.value) }
         if (videos.isEmpty()) return null
-        val ordered = videos.sortedWith(compareByDescending<String> { it.contains(".mp4", true) }.thenBy { it.length })
+        val candidates = LinkedHashSet<String>()
+        videos.forEach { link ->
+            candidates.add(link)
+            // 抖音 playwm 直链仅去掉水印路径段即可得到无水印直链；保留原始水印直链供用户选择
+            if (link.contains("/playwm", true)) {
+                candidates.add(link.replace(Regex("/playwm(?=/|\\?|$)", RegexOption.IGNORE_CASE), "/play"))
+            }
+        }
+        val ordered = candidates.sortedWith(
+            compareByDescending<String> { !isWatermarkedUrl(it) }
+                .thenByDescending { it.contains(".mp4", true) || it.contains("/play/", true) }
+                .thenBy { it.length }
+        )
         val qualities = ordered.mapIndexed { i, link ->
+            val watermarked = isWatermarkedUrl(link)
             MediaQuality(
-                id = "${id}_$i", label = if (i == 0) "无水印/原画质（优先）" else "候选清晰度 ${i + 1}",
+                id = "${id}_$i",
+                label = when {
+                    !watermarked && link.contains("/play/", true) -> "无水印版（推荐）"
+                    watermarked -> "平台水印版"
+                    i == 0 -> "无水印/原画质（优先）"
+                    else -> "候选清晰度 ${i + 1}"
+                },
                 url = link, format = if (link.contains(".m3u8", true)) "m3u8" else "mp4",
                 mimeType = if (link.contains(".m3u8", true)) "application/vnd.apple.mpegurl" else "video/mp4"
             )
@@ -81,8 +100,19 @@ open class GenericPageAdapter(
         return ShortVideoResult(
             platform = platform, title = title.ifBlank { "短视频" }, author = author,
             coverUrl = cover, sourcePageUrl = url, qualities = qualities, audioUrls = audio.toList(),
-            watermarkFree = unescaped.contains("play_addr") || ordered.any { it.contains("play", true) && !it.contains("watermark", true) }
+            watermarkFree = ordered.any { !isWatermarkedUrl(it) }
         )
+    }
+
+    private fun isWatermarkedUrl(link: String): Boolean =
+        link.contains("playwm", true) || Regex("[?&]watermark=(?:1|true)", RegexOption.IGNORE_CASE).containsMatchIn(link)
+
+    /** Douyin 等页面常把 JSON URL 写成 `https:\u002F\u002F...`，统一还原后再提取直链。 */
+    private fun decodeEscaped(input: String): String {
+        val decoded = Regex("\\\\u([0-9a-fA-F]{4})").replace(input) { m ->
+            m.groupValues[1].toInt(16).toChar().toString()
+        }
+        return decoded.replace("\\/", "/").replace("\\\"", "\"").replace("&amp;", "&")
     }
 
     private fun meta(html: String, property: String): String? {
@@ -94,7 +124,8 @@ open class GenericPageAdapter(
         return null
     }
 
-    private fun looksVideo(u: String): Boolean = (u.contains(".mp4", true) || u.contains(".m3u8", true) || u.contains("/video/", true) || u.contains("video_id", true)) && !u.contains(".js", true)
+    private fun looksVideo(u: String): Boolean = (u.contains(".mp4", true) || u.contains(".m3u8", true) || u.contains("/video/", true) ||
+        u.contains("video_id", true) || u.contains("playwm", true) || u.contains("/v1/play", true)) && !u.contains(".js", true)
 }
 
 object AdapterRegistry {
@@ -123,6 +154,18 @@ class ShortVideoParser {
         return regex.findAll(shareText).map { it.value.trimEnd('.', ',', ';') }.firstOrNull { it.isNotBlank() }
     }
 
+    fun extractHost(url: String): String = try {
+        java.net.URI(url).host.orEmpty()
+    } catch (_: Throwable) { "" }
+
+    /** 判断分享文案/链接是否属于已适配的短视频平台，避免把分享页 HTML 当文件下载。 */
+    fun isShortVideoShare(shareTextOrUrl: String): Boolean {
+        val url = extractUrl(shareTextOrUrl) ?: return false
+        val host = extractHost(url)
+        if (host.isBlank()) return false
+        return AdapterRegistry.list().any { it.id != "general" && it.matches(host) }
+    }
+
     suspend fun parse(shareTextOrUrl: String): FlowResult<ShortVideoResult> = withContext(Dispatchers.IO) {
         if (!FeatureFlags.shortVideoAdaptersEnabled) return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "短视频解析已在特性开关中关闭")
         val rawUrl = extractUrl(shareTextOrUrl) ?: return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, "未找到有效的分享链接")
@@ -144,7 +187,7 @@ class ShortVideoParser {
                 }
                 if (html.isNotEmpty()) break
             }
-            val host = Uri.parse(finalUrl).host.orEmpty()
+            val host = extractHost(finalUrl)
             val adapter = AdapterRegistry.adapterFor(host) ?: AdapterRegistry.list().first()
             val result = adapter.parse(finalUrl, html)
             if (result != null) {

@@ -74,7 +74,8 @@ data class SearchFilter(
 data class SearchResponse(
     val items: List<SearchItem>,
     val errors: Map<String, String>,
-    val elapsedMs: Long
+    val elapsedMs: Long,
+    val notes: Map<String, String> = emptyMap()
 )
 
 /** 通用检索源实现：JSON API / 网页 HTML / Torznab/RSS / 网盘分享解析。配置由用户自行添加。 */
@@ -916,32 +917,59 @@ class SearchAggregator(private val db: AppDatabase, private val settingsRepo: Se
 
     suspend fun search(keyword: String, page: Int = 1, filter: SearchFilter = SearchFilter()): SearchResponse {
         val started = System.currentTimeMillis()
-        val engine = try { settingsRepo?.snapshot()?.searchEngine ?: "bing" } catch (_: Throwable) { "bing" }
-        val builtinWeb = BuiltinWebSearchSource(engine, keyword)
-        val builtinNetdisk = BuiltinNetdiskSearchSource(keyword)
-        val builtinBt = BuiltinBtIndexSource(keyword)
+        val snapshot = try { settingsRepo?.snapshot() } catch (_: Throwable) { null }
+        val engine = snapshot?.searchEngine ?: "bing"
+        val disabled = snapshot?.disabledBuiltinSources ?: emptySet()
+        val builtinSources = buildList {
+            if (BuiltinSourceCatalog.web.id !in disabled) add(BuiltinWebSearchSource(engine, keyword))
+            if (BuiltinSourceCatalog.netdisk.id !in disabled) add(BuiltinNetdiskSearchSource(keyword))
+            val enabledBt = BuiltinSourceCatalog.btProviders.map { it.id }.filter { it !in disabled }.toSet()
+            if (enabledBt.isNotEmpty()) add(BuiltinBtIndexSource(keyword, enabledBt))
+        }
         val userSources = db.searchDao().getEnabledSources().map { buildSource(it) }
-        val sources = listOf(builtinWeb, builtinNetdisk, builtinBt) + userSources
+        val sources = builtinSources + userSources
+        if (sources.isEmpty()) {
+            return SearchResponse(
+                items = emptyList(),
+                errors = emptyMap(),
+                elapsedMs = System.currentTimeMillis() - started,
+                notes = mapOf("搜索源" to "所有搜索源均已停用，请在「源管理」启用至少一个通道")
+            )
+        }
         val errors = mutableMapOf<String, String>()
+        val notes = mutableMapOf<String, String>()
         val all = mutableListOf<SearchItem>()
         coroutineScope {
             val jobs = sources.map { source ->
                 async(Dispatchers.IO) {
                     val limitMs = when (source) {
                         is BuiltinWebSearchSource -> 16000L
-                        is BuiltinNetdiskSearchSource, is BuiltinBtIndexSource -> 14000L
+                        is BuiltinNetdiskSearchSource, is BuiltinBtIndexSource -> 15000L
                         else -> 8000L
                     }
                     val res = withTimeoutOrNull(limitMs) {
                         try { source.search(keyword, page) } catch (e: Exception) { errors[source.name] = e.message ?: "请求失败"; emptyList() }
                     }
-                    if (res == null) { errors[source.name] = "请求超时 (${limitMs / 1000}s)"; emptyList() } else res
+                    val list = if (res == null) {
+                        errors[source.name] = "请求超时 (${limitMs / 1000}s)"
+                        emptyList()
+                    } else res
+                    Pair(source, list)
                 }
             }
-            jobs.awaitAll().forEach { all.addAll(it) }
+            jobs.awaitAll().forEach { (source, list) ->
+                all.addAll(list)
+                if (list.isEmpty() && !errors.containsKey(source.name)) {
+                    when (source) {
+                        is BuiltinBtIndexSource -> notes[source.name] = "BT 通道未命中（索引未收录或站点不可达）；可在「源管理」调整内置 BT 通道或添加自定义源"
+                        is BuiltinNetdiskSearchSource -> notes[source.name] = "未提取到网盘分享链接，可尝试更具体的关键词或结果页"
+                        else -> { }
+                    }
+                }
+            }
         }
         val ranked = rank(all, keyword, filter)
-        return SearchResponse(ranked, errors, System.currentTimeMillis() - started)
+        return SearchResponse(ranked, errors, System.currentTimeMillis() - started, notes)
     }
 
     fun rank(items: List<SearchItem>, keyword: String, filter: SearchFilter): List<SearchItem> {

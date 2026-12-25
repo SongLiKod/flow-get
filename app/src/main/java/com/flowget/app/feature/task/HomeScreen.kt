@@ -117,7 +117,6 @@ import com.flowget.app.core.file.FileOpener
 import com.flowget.app.core.netdisk.NetdiskRecognizer
 import com.flowget.app.core.network.ProbeResult
 import com.flowget.app.core.network.RangeProbe
-import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.task.ClipboardHelper
 import com.flowget.app.core.task.TaskMediaFiles
 import com.flowget.app.feature.common.ConfirmDialog
@@ -466,15 +465,18 @@ fun HomeScreen(
 
     // 剪贴板提示
     clipboardPrompt?.let { link ->
+        val shortVideo = vm.container.shortVideoParser.isShortVideoShare(link)
         AlertDialog(
             onDismissRequest = { clipboardPrompt = null },
-            title = { Text("检测到剪贴板链接") },
+            title = { Text(if (shortVideo) "检测到短视频分享链接" else "检测到剪贴板链接") },
             text = { Text(link.take(200), fontSize = 13.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     val text = link
                     clipboardPrompt = null
-                    if (TorrentParser.parseMagnet(text) is FlowResult.Success) {
+                    if (shortVideo) {
+                        onOpenShortVideo(text)
+                    } else if (TorrentParser.parseMagnet(text) is FlowResult.Success) {
                         scope.launch {
                             val res = vm.engine.enqueue(DownloadRequest(url = text, type = TaskType.BT, seqDownload = settings.btSequentialDefault))
                             if (res is FlowResult.Success) vm.toast("已添加磁力任务") else vm.toast("添加失败")
@@ -484,7 +486,7 @@ fun HomeScreen(
                     } else {
                         showAdd = true; prefillLink = text
                     }
-                }) { Text("添加下载") }
+                }) { Text(if (shortVideo) "去解析" else "添加下载") }
             },
             dismissButton = { TextButton(onClick = { clipboardPrompt = null }) { Text("忽略") } }
         )
@@ -799,6 +801,15 @@ fun AddTaskDialog(
         if (raw.isBlank()) { probeError = "请输入或粘贴下载链接"; return }
         probing = true; probeError = null; probeResult = null; fallbackUrl = null; batchItems = emptyList(); magnetInfo = null; netdiskLink = null; shortVideoHint = false
         try {
+            // 分享文案中的短链也会被识别成普通 URL，必须在探测/下载前拦截，否则会把分享页 HTML 当视频下载
+            val shortDomainHint = listOf(
+                "douyin.com", "iesdouyin.com", "kuaishou.com", "xiaohongshu.com",
+                "xhslink.com", "bilibili.com", "b23.tv", "channels.weixin.qq.com"
+            ).any { raw.contains(it, true) }
+            if (vm.container.shortVideoParser.isShortVideoShare(raw) || shortDomainHint) {
+                shortVideoHint = true
+                return
+            }
             val parsed = BatchImporter.parseText(raw)
             val validParsed = parsed.filter { it.valid }
             if (validParsed.size > 1) {
@@ -808,12 +819,6 @@ fun AddTaskDialog(
             }
             val single = validParsed.firstOrNull()
             if (single == null) {
-                // 可能是分享文案（短视频）
-                val host = try { Uri.parse(raw.substringAfter("http").let { if (it.startsWith("s") || it.startsWith(":")) "http" + it else raw }).host } catch (_: Throwable) { null }
-                if (AdapterRegistry.list().any { it.id != "general" && it.domains.any { d -> host?.contains(d, true) == true } } || raw.contains("douyin", true) || raw.contains("kuaishou", true) || raw.contains("xiaohongshu", true) || raw.contains("bilibili", true) || raw.contains("b23.tv", true)) {
-                    shortVideoHint = true
-                    return
-                }
                 probeError = "无法识别的链接，请输入 http/https/ftp 直链或 magnet 磁力链接"
                 return
             }

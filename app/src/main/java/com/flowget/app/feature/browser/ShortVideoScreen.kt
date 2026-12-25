@@ -74,7 +74,7 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
         }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp)) {
-            InfoBanner("仅解析公开可访问的分享链接，不绕过平台登录、风控与加密；保留作者与来源信息，不提供去除版权标识或规避平台限制的能力。")
+            InfoBanner("仅解析公开可访问的分享链接，不绕过平台登录、风控与加密；保留作者与来源信息，并提供平台水印版与无水印候选直链。")
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = input, onValueChange = { input = it },

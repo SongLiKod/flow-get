@@ -69,6 +69,24 @@ class SearchChannelsTest {
         assertTrue(aliases.contains("The Wandering Earth"))
     }
 
+    @Test fun searchTokens_matchCodeAcrossSeparators() {
+        val tokens = com.flowget.app.core.search.SearchTokens.tokens("GVG-545")
+        assertEquals(listOf("gvg", "545"), tokens)
+        assertTrue(com.flowget.app.core.search.SearchTokens.matches("GVG-545", "GVG.545.1080p.WEB-DL"))
+        assertTrue(com.flowget.app.core.search.SearchTokens.matches("gvg-545", "gvg 545 mp4"))
+        assertTrue(com.flowget.app.core.search.SearchTokens.matches("GVG-545", "[GVG-545] title"))
+        assertFalse(com.flowget.app.core.search.SearchTokens.matches("GVG-545", "GVG-5450 unrelated"))
+    }
+
+    @Test fun bingRssParser_readsItems() {
+        val xml = "<rss><channel><item><title>GVG-545 sample</title><link>https://example.com/a</link><description>magnet result</description></item></channel></rss>"
+        val hits = com.flowget.app.core.search.BingRssParser.parse(xml)
+        assertEquals(1, hits.size)
+        assertEquals("https://example.com/a", hits[0].href)
+        assertTrue(hits[0].title.contains("GVG-545"))
+        assertTrue(hits[0].snippet.contains("magnet"))
+    }
+
     @Test fun builtinSources_areDistinctChannels() {
         val web = com.flowget.app.core.search.BuiltinWebSearchSource("bing", "test")
         val netdisk = com.flowget.app.core.search.BuiltinNetdiskSearchSource("test")
@@ -76,5 +94,40 @@ class SearchChannelsTest {
         assertEquals("内置全网搜索", web.name)
         assertEquals("内置网盘检索", netdisk.name)
         assertEquals("公开 BT 索引", bt.name)
+        assertEquals("builtin_web_search", web.id)
+        assertEquals("builtin_netdisk_search", netdisk.id)
+        assertEquals(web.id, com.flowget.app.core.search.BuiltinSourceCatalog.web.id)
+    }
+
+    @Test fun builtinCatalog_listsManageableBtChannels() {
+        val catalog = com.flowget.app.core.search.BuiltinSourceCatalog
+        val ids = catalog.all.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        assertTrue(catalog.btIds.containsAll(setOf("bt_btdig", "bt_bt4g", "bt_torrentkitty", "bt_sukebei", "bt_nyaa", "bt_javdb", "bt_apibay", "bt_torrentscsv", "bt_webscan")))
+        assertTrue(catalog.btProviders.size >= 8)
+        assertTrue(catalog.btProviders.all { it.type.name == "BT" && it.description.isNotBlank() })
+    }
+
+    @Test fun nyaaRssParser_extractsInfoHashAndNyaaFields() {
+        val xml = """
+            <rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item>
+              <title>GVG-545 1080p</title>
+              <link>https://sukebei.nyaa.si/view/123456</link>
+              <guid isPermaLink="true">https://sukebei.nyaa.si/view/123456</guid>
+              <pubDate>Thu, 25 Dec 2026 08:00:00 +0000</pubDate>
+              <nyaa:seeders>12</nyaa:seeders>
+              <nyaa:leechers>3</nyaa:leechers>
+              <nyaa:infoHash>0123456789abcdef0123456789abcdef01234567</nyaa:infoHash>
+              <nyaa:size>1.5 GiB</nyaa:size>
+            </item></channel></rss>
+        """.trimIndent()
+        val entries = com.flowget.app.core.search.NyaaRssParser.parse(xml)
+        assertEquals(1, entries.size)
+        assertEquals("0123456789abcdef0123456789abcdef01234567", entries[0].infoHash)
+        assertEquals(12, entries[0].seeders)
+        assertEquals(3, entries[0].leechers)
+        assertEquals((1.5 * 1024 * 1024 * 1024).toLong(), entries[0].size)
+        assertTrue(entries[0].title.contains("GVG-545"))
+        assertTrue(entries[0].link.startsWith("https://sukebei.nyaa.si/"))
     }
 }

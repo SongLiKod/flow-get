@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.flowget.app.core.network.NetworkType
 import com.flowget.app.core.network.ProxyConfig
@@ -65,6 +66,7 @@ data class AppSettings(
     val fontScale: Float = 1.0f,
     val language: String = "zh",
     // 隐私与搜源
+    val disabledBuiltinSources: Set<String> = emptySet(),
     val imageUploadConsent: Boolean = false,
     val imageCacheAutoDeleteDays: Int = 7,
     val remoteImageSearchUrl: String = "",
@@ -129,6 +131,7 @@ class SettingsRepository(private val context: Context) {
         val dynamicColor = booleanPreferencesKey("dynamic_color")
         val fontScale = floatPreferencesKey("font_scale")
         val language = stringPreferencesKey("language")
+        val disabledBuiltinSources = stringSetPreferencesKey("disabled_builtin_sources")
         val imageUploadConsent = booleanPreferencesKey("image_upload_consent")
         val imageCacheAutoDeleteDays = intPreferencesKey("image_cache_days")
         val remoteImageSearchUrl = stringPreferencesKey("remote_image_search_url")
@@ -191,6 +194,7 @@ class SettingsRepository(private val context: Context) {
             dynamicColor = p[Keys.dynamicColor] ?: d.dynamicColor,
             fontScale = p[Keys.fontScale] ?: d.fontScale,
             language = p[Keys.language] ?: d.language,
+            disabledBuiltinSources = p[Keys.disabledBuiltinSources] ?: d.disabledBuiltinSources,
             imageUploadConsent = p[Keys.imageUploadConsent] ?: d.imageUploadConsent,
             imageCacheAutoDeleteDays = p[Keys.imageCacheAutoDeleteDays] ?: d.imageCacheAutoDeleteDays,
             remoteImageSearchUrl = p[Keys.remoteImageSearchUrl] ?: d.remoteImageSearchUrl,
@@ -255,6 +259,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.dynamicColor] = next.dynamicColor
             p[Keys.fontScale] = next.fontScale.coerceIn(0.8f, 1.5f)
             p[Keys.language] = next.language
+            p[Keys.disabledBuiltinSources] = next.disabledBuiltinSources
             p[Keys.imageUploadConsent] = next.imageUploadConsent
             p[Keys.imageCacheAutoDeleteDays] = next.imageCacheAutoDeleteDays
             p[Keys.remoteImageSearchUrl] = next.remoteImageSearchUrl
@@ -273,6 +278,18 @@ class SettingsRepository(private val context: Context) {
             p[Keys.proxyPort] = next.proxyPort
             p[Keys.proxyUser] = next.proxyUser
             p[Keys.proxyPass] = next.proxyPass
+        }
+    }
+
+    suspend fun setBuiltinSourceEnabled(id: String, enabled: Boolean) {
+        update { s ->
+            s.copy(disabledBuiltinSources = if (enabled) s.disabledBuiltinSources - id else s.disabledBuiltinSources + id)
+        }
+    }
+
+    suspend fun setBuiltinSourcesEnabled(ids: Set<String>, enabled: Boolean) {
+        update { s ->
+            s.copy(disabledBuiltinSources = if (enabled) s.disabledBuiltinSources - ids else s.disabledBuiltinSources + ids)
         }
     }
 

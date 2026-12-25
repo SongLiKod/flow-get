@@ -179,10 +179,7 @@ fun SettingsScreen(
         containerColor = Color.Transparent
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            IosLargeTitle(
-                title = "设置",
-                subtitle = "下载 · 网络 · BT · 浏览器 · 通知 · 外观 · 隐私 · 合规"
-            )
+            IosLargeTitle(title = "设置")
             IosSearchField(
                 value = query,
                 onValueChange = { query = it },
@@ -195,19 +192,12 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 100.dp)
             ) {
-                if (query.isNotBlank()) {
-                    Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        com.flowget.app.feature.common.InfoBanner("显示包含「$query」的设置项；清空搜索恢复全部设置。")
-                    }
-                }
-
                 if (query.isBlank() || query.containsAny("下载", "目录", "线程", "并发", "限速", "重试", "自动", "校验", "存储", "网络")) {
                     IosSectionHeader("下载与网络")
                     IosGroup {
                         Matches("下载目录", "存储路径", "目录") {
                             IosRow(
                                 title = "下载目录",
-                                subtitle = "默认保存在应用下载目录，支持外置存储/SD 卡路径",
                                 icon = Icons.Default.Folder, iconTint = IosPalette.Blue,
                                 value = settings.downloadDir.ifBlank { vm.container.storage.defaultDir().absolutePath }.let { if (it.length > 26) "…" + it.takeLast(25) else it },
                                 showChevron = true,
@@ -218,7 +208,6 @@ fun SettingsScreen(
                         Matches("按类型分文件夹", "分类") {
                             IosRow(
                                 title = "按类型分文件夹存放",
-                                subtitle = "视频 / 音频 / 图片 / 文档 / 压缩包自动归档",
                                 icon = Icons.Default.Folder, iconTint = IosPalette.Teal,
                                 trailing = { IosSwitch(checked = settings.saveByType) { v -> update { it.copy(saveByType = v) } } }
                             )
@@ -235,7 +224,6 @@ fun SettingsScreen(
                         Matches("全局限速", "限速") {
                             IosRow(
                                 title = "全局限速",
-                                subtitle = "令牌桶限速，0 表示不限速",
                                 icon = Icons.Default.Speed, iconTint = IosPalette.Red,
                                 value = if (settings.globalSpeedLimit > 0) "${settings.globalSpeedLimit / 1024} KB/s" else "不限速",
                                 showChevron = true,
@@ -264,7 +252,6 @@ fun SettingsScreen(
                         Matches("仅 Wi-Fi 下载", "移动网络") {
                             IosRow(
                                 title = "仅 Wi-Fi 下载",
-                                subtitle = "移动网络下自动暂停新任务，网络恢复后继续",
                                 icon = Icons.Default.Wifi, iconTint = IosPalette.Blue,
                                 trailing = { IosSwitch(checked = settings.wifiOnly) { v -> update { it.copy(wifiOnly = v) } } }
                             )
@@ -296,15 +283,13 @@ fun SettingsScreen(
                         }
                         Matches("完成后自动打开", "自动清理分片") {
                             IosRow(
-                                title = "下载完成后自动打开文件",
-                                subtitle = "按配置调用系统打开方式或播放器",
+                                title = "完成后自动打开文件",
                                 icon = Icons.Default.PlayArrow, iconTint = IosPalette.Green,
                                 trailing = { IosSwitch(checked = settings.autoOpen) { v -> update { it.copy(autoOpen = v) } } }
                             )
                             IosDivider()
                             IosRow(
                                 title = "完成后自动清理分片临时文件",
-                                subtitle = "释放存储空间，不保留 data.part",
                                 icon = Icons.Default.Delete, iconTint = IosPalette.Gray,
                                 trailing = { IosSwitch(checked = settings.autoCleanParts) { v -> update { it.copy(autoCleanParts = v) } } }
                             )
@@ -313,7 +298,6 @@ fun SettingsScreen(
                         Matches("剪贴板", "识别链接") {
                             IosRow(
                                 title = "剪贴板智能识别",
-                                subtitle = "前台复制直链/磁力/网盘链接后弹出添加提示",
                                 icon = Icons.Default.ContentPaste, iconTint = IosPalette.Indigo,
                                 trailing = { IosSwitch(checked = settings.clipboardDetect) { v -> update { it.copy(clipboardDetect = v) } } }
                             )
@@ -322,7 +306,6 @@ fun SettingsScreen(
                         Matches("默认校验算法", "完整性校验") {
                             IosRow(
                                 title = "默认校验算法",
-                                subtitle = "下载完成可校验长度与 MD5/SHA 值",
                                 icon = Icons.Default.Check, iconTint = IosPalette.Green,
                                 value = settings.defaultChecksumAlgo.ifBlank { "不自动校验" },
                                 showChevron = true,
@@ -339,7 +322,6 @@ fun SettingsScreen(
                             val net by vm.container.networkMonitor.state.collectAsState()
                             IosRow(
                                 title = "当前网络状态",
-                                subtitle = "仅用于执行 Wi-Fi / 移动网络策略",
                                 icon = Icons.Default.Wifi, iconTint = IosPalette.Teal,
                                 value = when (net.name) { "WIFI" -> "Wi-Fi"; "CELLULAR" -> "移动网络"; "ETHERNET" -> "以太网"; else -> "无网络" }
                             )
@@ -352,8 +334,7 @@ fun SettingsScreen(
                     IosGroup {
                         IosRow(
                             title = "启用 HTTP / SOCKS 代理",
-                            subtitle = "普通下载与 P2P 连接共用，代理不可用时快速失败",
-                            icon = Icons.Default.Link, iconTint = IosPalette.Indigo,
+                                icon = Icons.Default.Link, iconTint = IosPalette.Indigo,
                             trailing = { IosSwitch(checked = settings.proxyEnabled) { v -> update { it.copy(proxyEnabled = v) } } }
                         )
                         if (settings.proxyEnabled) {
@@ -374,7 +355,6 @@ fun SettingsScreen(
                             IosRow(title = "代理密码", value = if (settings.proxyPass.isNotBlank()) "已设置" else "未设置", showChevron = true, onClick = { showEdit("proxyPass", "代理密码（可选）", "") })
                         }
                     }
-                    IosFootnote("代理密码仅保存在本机；代理失效时任务会给出明确失败原因与重试入口。")
                 }
 
                 if (query.isBlank() || query.containsAny("BT", "做种", "DHT", "Tracker", "端口", "上传", "RSS")) {
@@ -383,7 +363,6 @@ fun SettingsScreen(
                         Matches("BT 顺序下载", "顺序下载") {
                             IosRow(
                                 title = "BT 默认顺序下载",
-                                subtitle = "按文件顺序优先请求头部分片，便于边下边播预览",
                                 icon = Icons.Default.Download, iconTint = IosPalette.Purple,
                                 trailing = { IosSwitch(checked = settings.btSequentialDefault) { v -> update { it.copy(btSequentialDefault = v) } } }
                             )
@@ -392,14 +371,12 @@ fun SettingsScreen(
                         Matches("BT 做种", "做种", "分享率", "上传限速") {
                             IosRow(
                                 title = "下载完成后自动做种",
-                                subtitle = "可在任务详情中随时停止做种",
                                 icon = Icons.Default.Share, iconTint = IosPalette.Green,
                                 trailing = { IosSwitch(checked = settings.btSeedingEnabled) { v -> update { it.copy(btSeedingEnabled = v) } } }
                             )
                             IosDivider()
                             IosRow(
                                 title = "仅在充电 + Wi-Fi 时做种",
-                                subtitle = "降低移动网络流量与耗电",
                                 icon = Icons.Default.BatteryFull, iconTint = IosPalette.Green,
                                 trailing = { IosSwitch(checked = settings.seedOnlyChargingWifi) { v -> update { it.copy(seedOnlyChargingWifi = v) } } }
                             )
@@ -412,11 +389,11 @@ fun SettingsScreen(
                             IosDivider()
                         }
                         Matches("DHT", "PEX", "LPD", "加密连接", "BT 端口") {
-                            IosRow(title = "DHT 分布式哈希表", subtitle = "无 Tracker 时也可发现对等节点", icon = Icons.Default.Cloud, iconTint = IosPalette.Blue, trailing = { IosSwitch(checked = settings.btDhtEnabled) { v -> update { it.copy(btDhtEnabled = v) } } })
+                            IosRow(title = "DHT 分布式哈希表", icon = Icons.Default.Cloud, iconTint = IosPalette.Blue, trailing = { IosSwitch(checked = settings.btDhtEnabled) { v -> update { it.copy(btDhtEnabled = v) } } })
                             IosDivider()
-                            IosRow(title = "PEX 对等节点交换", subtitle = "通过已连接节点扩展节点池", icon = Icons.Default.Share, iconTint = IosPalette.Teal, trailing = { IosSwitch(checked = settings.btPexEnabled) { v -> update { it.copy(btPexEnabled = v) } } })
+                            IosRow(title = "PEX 对等节点交换", icon = Icons.Default.Share, iconTint = IosPalette.Teal, trailing = { IosSwitch(checked = settings.btPexEnabled) { v -> update { it.copy(btPexEnabled = v) } } })
                             IosDivider()
-                            IosRow(title = "LPD 本地节点发现", subtitle = "局域网内发现其他 BT 客户端", icon = Icons.Default.Wifi, iconTint = IosPalette.Indigo, trailing = { IosSwitch(checked = settings.btLpdEnabled) { v -> update { it.copy(btLpdEnabled = v) } } })
+                            IosRow(title = "LPD 本地节点发现", icon = Icons.Default.Wifi, iconTint = IosPalette.Indigo, trailing = { IosSwitch(checked = settings.btLpdEnabled) { v -> update { it.copy(btLpdEnabled = v) } } })
                             IosDivider()
                             IosRow(title = "监听端口", value = "${settings.btPort}", showChevron = true, onClick = { showEdit("btPort", "BT 监听端口（1024–65535）", settings.btPort.toString()) })
                             IosDivider()
@@ -426,7 +403,7 @@ fun SettingsScreen(
                             IosDivider()
                         }
                         Matches("RSS", "订阅") {
-                            IosRow(title = "RSS 订阅自动下载", subtitle = "订阅源管理、关键词/正则/大小规则", icon = Icons.Default.Article, iconTint = IosPalette.Orange, showChevron = true, onClick = onOpenRss)
+                            IosRow(title = "RSS 订阅自动下载", icon = Icons.Default.Article, iconTint = IosPalette.Orange, showChevron = true, onClick = onOpenRss)
                         }
                     }
                 }
@@ -444,11 +421,11 @@ fun SettingsScreen(
                             IosDivider()
                         }
                         Matches("无痕", "追踪拦截") {
-                            IosRow(title = "无痕标签默认开启", subtitle = "无痕标签不写入历史", icon = Icons.Default.Lock, iconTint = IosPalette.Purple, trailing = { IosSwitch(checked = settings.browserIncognito) { v -> update { it.copy(browserIncognito = v) } } })
+                            IosRow(title = "无痕标签默认开启", icon = Icons.Default.Lock, iconTint = IosPalette.Purple, trailing = { IosSwitch(checked = settings.browserIncognito) { v -> update { it.copy(browserIncognito = v) } } })
                             IosDivider()
-                            IosRow(title = "拦截第三方追踪器", subtitle = "屏蔽常见广告与行为追踪域名", icon = Icons.Default.Security, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.browserBlockTrackers) { v -> update { it.copy(browserBlockTrackers = v) } } })
+                            IosRow(title = "拦截第三方追踪器", icon = Icons.Default.Security, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.browserBlockTrackers) { v -> update { it.copy(browserBlockTrackers = v) } } })
                             IosDivider()
-                            IosRow(title = "下载前确认", subtitle = "嗅探触发/链接下载前确认（域名规则可覆盖）", icon = Icons.Default.Check, iconTint = IosPalette.Blue, trailing = { IosSwitch(checked = settings.browserConfirmDownload) { v -> update { it.copy(browserConfirmDownload = v) } } })
+                            IosRow(title = "下载前确认", icon = Icons.Default.Check, iconTint = IosPalette.Blue, trailing = { IosSwitch(checked = settings.browserConfirmDownload) { v -> update { it.copy(browserConfirmDownload = v) } } })
                             IosDivider()
                         }
                         Matches("UA", "User-Agent", "主页", "字幕") {
@@ -456,7 +433,7 @@ fun SettingsScreen(
                             IosDivider()
                             IosRow(title = "自定义主页", value = settings.browserCustomHome.ifBlank { "内置导航主页" }, showChevron = true, onClick = { showEdit("browserHome", "浏览器主页 URL", settings.browserCustomHome) })
                             IosDivider()
-                            IosRow(title = "在线字幕搜索接口", subtitle = "含 {query} 占位符，返回 JSON 数组；播放器内手动触发", value = settings.subtitleSearchUrl.ifBlank { "未配置" }, showChevron = true, onClick = { showEdit("subtitleSearch", "字幕搜索接口 URL（含 {query}）", settings.subtitleSearchUrl) })
+                            IosRow(title = "在线字幕搜索接口", value = settings.subtitleSearchUrl.ifBlank { "未配置" }, showChevron = true, onClick = { showEdit("subtitleSearch", "字幕搜索接口 URL（含 {query}）", settings.subtitleSearchUrl) })
                             IosDivider()
                         }
                         Matches("清除缓存", "Cookie", "站点数据") {
@@ -482,7 +459,7 @@ fun SettingsScreen(
                     IosSectionHeader("通知与后台")
                     IosGroup {
                         Matches("通知开关", "通知权限") {
-                            IosRow(title = "下载通知", subtitle = "常驻进度通知与完成/失败通知", icon = Icons.Default.Notifications, iconTint = IosPalette.Red, trailing = {
+                            IosRow(title = "下载通知", icon = Icons.Default.Notifications, iconTint = IosPalette.Red, trailing = {
                                 IosSwitch(checked = settings.notifyEnabled) { v ->
                                     update { it.copy(notifyEnabled = v) }
                                     if (v && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -495,9 +472,9 @@ fun SettingsScreen(
                             IosDivider()
                         }
                         Matches("后台下载", "保活", "低电量", "电池优化") {
-                            IosRow(title = "后台下载保活策略", subtitle = "使用前台服务 dataSync，不使用黑科技保活", icon = Icons.Default.Timer, iconTint = IosPalette.Blue, trailing = { IosSwitch(checked = settings.backgroundKeepAlive) { v -> update { it.copy(backgroundKeepAlive = v) } } })
+                            IosRow(title = "后台下载保活", icon = Icons.Default.Timer, iconTint = IosPalette.Blue, trailing = { IosSwitch(checked = settings.backgroundKeepAlive) { v -> update { it.copy(backgroundKeepAlive = v) } } })
                             IosDivider()
-                            IosRow(title = "低电量模式暂停下载", subtitle = "省电模式下自动暂停非必要任务", icon = Icons.Default.BatteryFull, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.pauseOnLowBattery) { v -> update { it.copy(pauseOnLowBattery = v) } } })
+                            IosRow(title = "低电量模式暂停下载", icon = Icons.Default.BatteryFull, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.pauseOnLowBattery) { v -> update { it.copy(pauseOnLowBattery = v) } } })
                             IosDivider()
                             IosRow(title = "电池优化设置 / 白名单引导", icon = Icons.Default.Settings, iconTint = IosPalette.Gray, showChevron = true, onClick = {
                                 try {
@@ -535,11 +512,10 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    IosFootnote("汇流 · 流光主题：深海蓝与流光青配色，自动跟随系统浅色 / 深色模式。")
                 }
 
                 if (query.isBlank() || query.containsAny("定时", "计划", "带宽", "时段", "统计", "流量", "用量", "备份")) {
-                    IosSectionHeader("定时下载、带宽计划与统计")
+                    IosSectionHeader("定时与统计")
                     IosGroup {
                         Matches("定时下载", "带宽计划", "时段") {
                             schedules.forEach { rule ->
@@ -555,7 +531,6 @@ fun SettingsScreen(
                             }
                             IosRow(
                                 title = "添加定时 / 带宽规则",
-                                subtitle = "按时间段自动开始/暂停/切换限速，手动操作可覆盖",
                                 icon = Icons.Default.Add, iconTint = IosPalette.Blue,
                                 showChevron = true,
                                 onClick = { showScheduleAdd = true }
@@ -590,7 +565,7 @@ fun SettingsScreen(
                             IosDivider()
                         }
                         Matches("任务备份", "导入导出", "备份") {
-                            IosRow(title = "导出任务备份", subtitle = "JSON 格式，包含未完成任务与分片记录", icon = Icons.Default.Backup, iconTint = IosPalette.Orange, showChevron = true, onClick = {
+                            IosRow(title = "导出任务备份", icon = Icons.Default.Backup, iconTint = IosPalette.Orange, showChevron = true, onClick = {
                                 scope.launch { backupText = TaskBackup.exportJson(vm.db); showBackup = true }
                             })
                             IosDivider()
@@ -603,13 +578,13 @@ fun SettingsScreen(
                     IosSectionHeader("隐私与数据")
                     IosGroup {
                         Matches("允许上传", "以图搜源", "远程检索") {
-                            IosRow(title = "允许上传图片到远程检索服务", subtitle = "默认关闭；仅调用你配置的接口，无后台静默上传", icon = Icons.Default.Lock, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.imageUploadConsent) { v -> update { it.copy(imageUploadConsent = v) } } })
+                            IosRow(title = "允许远程以图搜源", icon = Icons.Default.Lock, iconTint = IosPalette.Green, trailing = { IosSwitch(checked = settings.imageUploadConsent) { v -> update { it.copy(imageUploadConsent = v) } } })
                             IosDivider()
                             IosRow(title = "远程搜源接口", value = settings.remoteImageSearchUrl.ifBlank { "未配置（仅本地特征比对）" }, showChevron = true, onClick = { showEdit("remoteImage", "远程检索接口 URL", settings.remoteImageSearchUrl) })
                             IosDivider()
                         }
                         Matches("一键清除", "清除数据", "隐私政策", "用户协议", "P2P") {
-                            IosRow(title = "一键清除本地数据", subtitle = "缓存 / Cookie / 历史 / 日志 / 搜源缓存，不删除已下载文件", icon = Icons.Default.Delete, iconTint = IosPalette.Red, titleColor = MaterialTheme.colorScheme.error, showChevron = true, onClick = { showClearConfirm = true })
+                            IosRow(title = "一键清除本地数据", icon = Icons.Default.Delete, iconTint = IosPalette.Red, titleColor = MaterialTheme.colorScheme.error, showChevron = true, onClick = { showClearConfirm = true })
                             IosDivider()
                             IosRow(title = "隐私政策", icon = Icons.Default.Security, iconTint = IosPalette.Blue, showChevron = true, onClick = { showLegal = "隐私政策" })
                             IosDivider()
@@ -624,15 +599,15 @@ fun SettingsScreen(
                     IosSectionHeader("工具")
                     IosGroup {
                         Matches("网盘解析", "网盘") {
-                            IosRow(title = "网盘资源解析", subtitle = "百度 / 夸克 / 阿里 / 115 / 天翼 / 蓝奏", icon = Icons.Default.Cloud, iconTint = IosPalette.Blue, showChevron = true, onClick = onOpenNetdisk)
+                            IosRow(title = "网盘资源解析", icon = Icons.Default.Cloud, iconTint = IosPalette.Blue, showChevron = true, onClick = onOpenNetdisk)
                             IosDivider()
                         }
                         Matches("短视频解析", "短视频") {
-                            IosRow(title = "短视频链接解析", subtitle = "抖音 / 快手 / 小红书 / B站 / 视频号（公开内容）", icon = Icons.Default.PlayArrow, iconTint = IosPalette.Red, showChevron = true, onClick = onOpenShortVideo)
+                            IosRow(title = "短视频链接解析", icon = Icons.Default.PlayArrow, iconTint = IosPalette.Red, showChevron = true, onClick = onOpenShortVideo)
                             IosDivider()
                         }
                         Matches("RSS 订阅", "RSS") {
-                            IosRow(title = "RSS 订阅自动下载", subtitle = "订阅源管理与规则匹配", icon = Icons.Default.Article, iconTint = IosPalette.Orange, showChevron = true, onClick = onOpenRss)
+                            IosRow(title = "RSS 订阅自动下载", icon = Icons.Default.Article, iconTint = IosPalette.Orange, showChevron = true, onClick = onOpenRss)
                         }
                     }
                 }
@@ -641,9 +616,9 @@ fun SettingsScreen(
                     IosSectionHeader("合规、反馈与关于")
                     IosGroup {
                         Matches("反馈", "诊断", "举报", "侵权") {
-                            IosRow(title = "反馈与侵权举报", subtitle = "提交反馈 / 生成脱敏诊断包", icon = Icons.Default.Build, iconTint = IosPalette.Orange, showChevron = true, onClick = { showReport = true })
+                            IosRow(title = "反馈与侵权举报", icon = Icons.Default.Build, iconTint = IosPalette.Orange, showChevron = true, onClick = { showReport = true })
                             IosDivider()
-                            IosRow(title = "生成并分享脱敏诊断包", subtitle = "设备信息、任务状态与已脱敏日志", icon = Icons.Default.Description, iconTint = IosPalette.Gray, showChevron = true, onClick = {
+                            IosRow(title = "分享脱敏诊断包", icon = Icons.Default.Description, iconTint = IosPalette.Gray, showChevron = true, onClick = {
                                 scope.launch {
                                     val text = Diagnostics.generate(context, vm.db, includeLogs = true)
                                     Diagnostics.share(context, text)
@@ -654,17 +629,9 @@ fun SettingsScreen(
                         Matches("开源许可", "关于", "版本") {
                             IosRow(title = "开源许可登记", value = "第三方组件与许可证", icon = Icons.Default.Article, iconTint = IosPalette.Blue, showChevron = true, onClick = { showLicenses = true })
                             IosDivider()
-                            IosRow(title = "关于汇流 Flowget", subtitle = "纯本地 · 无广告 · 无行为追踪 SDK", value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", icon = Icons.Default.Info, iconTint = IosPalette.Gray)
+                            IosRow(title = "关于汇流 Flowget", value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", icon = Icons.Default.Info, iconTint = IosPalette.Gray)
                         }
                     }
-                    Text(
-                        "汇流 Flowget · 流光主题\n百川汇流，多来源资源汇入统一任务中心",
-                        modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 12.dp),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 16.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
                 }
 
                 Spacer(Modifier.height(112.dp))
@@ -927,17 +894,6 @@ private fun IosSegmentedRow(
         Spacer(Modifier.height(8.dp))
         IosSegmentedControl(options = options, selected = selected, onSelect = onSelect)
     }
-}
-
-@Composable
-private fun IosFootnote(text: String) {
-    Text(
-        text,
-        modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 7.dp, bottom = 2.dp),
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
 }
 
 private fun String.containsAny(vararg keys: String): Boolean = keys.any { this.contains(it, true) }

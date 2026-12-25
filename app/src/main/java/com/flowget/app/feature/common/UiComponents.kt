@@ -5,13 +5,17 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,8 +49,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,16 +57,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -537,33 +546,101 @@ fun SettingSliderRow(
     onChange: (Float) -> Unit
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
             Text(
                 valueText,
-                fontSize = 12.5.sp,
+                fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
             )
         }
-        Slider(
-            value = value,
-            onValueChange = onChange,
-            valueRange = range,
-            steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent
-            ),
-            modifier = Modifier.padding(top = 2.dp)
-        )
+        Spacer(Modifier.height(2.dp))
+        FlowSettingSlider(value = value, onValueChange = onChange, range = range, steps = steps)
+    }
+}
+
+/** 汇流自绘滑杆：渐变轨道、放大滑块与离散刻度吸附，替代默认 Material Slider。 */
+@Composable
+private fun FlowSettingSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int = 0
+) {
+    val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
+    val coerced = value.coerceIn(range.start, range.endInclusive)
+    val fraction = ((coerced - range.start) / span).coerceIn(0f, 1f)
+    var dragging by remember { mutableStateOf(false) }
+    val latestOnChange = rememberUpdatedState(onValueChange)
+    val inactive = MaterialTheme.colorScheme.surfaceVariant
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .pointerInput(range.start, range.endInclusive, steps) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    fun update(x: Float) {
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val raw = range.start + (x / width).coerceIn(0f, 1f) * span
+                        val stepSize = if (steps > 0) span / (steps + 1) else 0f
+                        val snapped = if (stepSize > 0f) {
+                            range.start + kotlin.math.round(((raw - range.start) / stepSize).toDouble()).toFloat() * stepSize
+                        } else raw
+                        latestOnChange.value(snapped.coerceIn(range.start, range.endInclusive))
+                    }
+                    dragging = true
+                    update(down.position.x)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        if (change.positionChanged()) {
+                            change.consume()
+                            update(change.position.x)
+                        }
+                    }
+                    dragging = false
+                }
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val centerY = size.height / 2f
+            val trackHeight = if (dragging) 8.dp.toPx() else 6.dp.toPx()
+            val top = centerY - trackHeight / 2f
+            val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+            drawRoundRect(color = inactive, topLeft = Offset(0f, top), size = Size(size.width, trackHeight), cornerRadius = radius)
+            val activeRight = size.width * fraction
+            if (activeRight > 0f) {
+                clipRect(right = activeRight) {
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(listOf(FlowTokens.Blue, FlowTokens.Cyan), startX = 0f, endX = size.width),
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, trackHeight),
+                        cornerRadius = radius
+                    )
+                }
+            }
+            val thumbX = size.width * fraction
+            val thumbRadius = if (dragging) 9.dp.toPx() else 8.dp.toPx()
+            if (dragging) {
+                drawCircle(FlowTokens.Cyan.copy(alpha = 0.22f), radius = thumbRadius + 8.dp.toPx(), center = Offset(thumbX, centerY))
+            }
+            drawCircle(Color.Black.copy(alpha = 0.22f), radius = thumbRadius + 1.dp.toPx(), center = Offset(thumbX, centerY + 1.5.dp.toPx()))
+            drawCircle(Color.White, radius = thumbRadius, center = Offset(thumbX, centerY))
+            drawCircle(if (dragging) FlowTokens.Cyan else FlowTokens.Blue, radius = thumbRadius * 0.34f, center = Offset(thumbX, centerY))
+        }
     }
 }
 

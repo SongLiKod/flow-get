@@ -30,6 +30,184 @@ object SoSearchLimiter {
     suspend fun <T> limited(block: suspend () -> T): T = semaphore.withPermit { block() }
 }
 
+/** 关键词分词与匹配：兼容 GVG-545 / GVG.545 / GVG 545 等索引命名差异。 */
+object SearchTokens {
+    private val stopWords = setOf("the", "a", "an", "of", "to", "in", "on", "and", "or", "for", "的", "了", "和", "与")
+
+    fun tokens(keyword: String): List<String> = keyword.lowercase()
+        .split(Regex("""[\s\-_.:：,，。;；|/\\]+"""))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it !in stopWords }
+
+    fun normalize(text: String): String = text.lowercase()
+        .replace(Regex("""[\-_.:：]+"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
+    fun matchCount(keyword: String, text: String): Int {
+        val tokens = tokens(keyword)
+        if (tokens.isEmpty()) return 0
+        val normalized = normalize(text)
+        val nonCjk = tokens.filter { it.all { ch -> ch.code < 128 } }
+        // 拉丁/数字片段按独立词匹配，避免 "545" 命中 "5450" 这类误判
+        val hits = tokens.count { token ->
+            if (token.all { ch -> ch.code < 128 }) {
+                Regex("""(?<![a-z0-9])${Regex.escape(token)}(?![a-z0-9])""").containsMatchIn(normalized)
+            } else normalized.contains(token)
+        }
+        return if (hits == 0 && nonCjk.isEmpty()) 0 else hits
+    }
+
+    fun matches(keyword: String, text: String): Boolean {
+        val tokens = tokens(keyword)
+        if (tokens.isEmpty()) return true
+        val hits = matchCount(keyword, text)
+        val required = if (tokens.size <= 2) tokens.size else (tokens.size + 1) / 2
+        return hits >= required
+    }
+}
+
+/** 内置通道元数据：用于源管理与聚合调度，禁用状态持久化在设置中。 */
+data class BuiltinSourceInfo(
+    val id: String,
+    val name: String,
+    val type: SourceType,
+    val badge: String,
+    val description: String
+)
+
+object BuiltinSourceCatalog {
+    val web = BuiltinSourceInfo(
+        id = "builtin_web_search",
+        name = "内置全网搜索",
+        type = SourceType.WEB,
+        badge = "网页",
+        description = "主搜索引擎 + 360 备用 / Bing RSS 多查询，抓取直链、网页媒体与磁力"
+    )
+    val netdisk = BuiltinSourceInfo(
+        id = "builtin_netdisk_search",
+        name = "内置网盘检索",
+        type = SourceType.CLOUD,
+        badge = "网盘",
+        description = "定向检索百度 / 夸克 / 阿里 / 115 / 天翼 / 蓝奏分享与提取码"
+    )
+    val btProviders = listOf(
+        BuiltinSourceInfo(
+            id = "bt_btdig", name = "BTDig", type = SourceType.BT, badge = "DHT",
+            description = "DHT 磁力索引页，番号 / 影视 / 合集覆盖较广"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_bt4g", name = "BT4G", type = SourceType.BT, badge = "DHT",
+            description = "DHT 磁力索引页，支持番号与通用关键词检索"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_torrentkitty", name = "Torrent Kitty", type = SourceType.BT, badge = "HTML",
+            description = "磁力索引页，按番号 / 片名列出磁力链接"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_sukebei", name = "Sukebei Nyaa", type = SourceType.BT, badge = "RSS",
+            description = "番号向 RSS 磁力索引，按 infoHash 生成 magnet"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_nyaa", name = "Nyaa", type = SourceType.BT, badge = "RSS",
+            description = "动漫 / 编号向 RSS 磁力索引"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_javdb", name = "JavDB 番号磁力", type = SourceType.BT, badge = "番号",
+            description = "按番号检索作品页并提取页面磁力链接"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_apibay", name = "apibay", type = SourceType.BT, badge = "JSON",
+            description = "公共 JSON 种子索引，海外影视 / 软件资源"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_torrentscsv", name = "Torrents-CSV", type = SourceType.BT, badge = "JSON",
+            description = "开放种子数据集 JSON 接口"
+        ),
+        BuiltinSourceInfo(
+            id = "bt_webscan", name = "网页磁力扫描", type = SourceType.BT, badge = "扫描",
+            description = "360 + Bing 搜索 magnet / btih 并扫描结果页"
+        )
+    )
+    val baseSources = listOf(web, netdisk)
+    val all = baseSources + btProviders
+    val btIds: Set<String> = btProviders.map { it.id }.toSet()
+    fun btName(id: String): String = btProviders.firstOrNull { it.id == id }?.name ?: "BT"
+}
+
+data class NyaaRssEntry(
+    val title: String,
+    val link: String,
+    val infoHash: String,
+    val size: Long,
+    val seeders: Int,
+    val leechers: Int,
+    val pubDate: String
+)
+
+/** Nyaa / Sukebei RSS 解析：标题、infoHash、做种数与大小。 */
+object NyaaRssParser {
+    fun parse(xml: String): List<NyaaRssEntry> {
+        val out = mutableListOf<NyaaRssEntry>()
+        Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).findAll(xml).forEach { m ->
+            val raw = m.groupValues[1]
+            fun tag(vararg names: String): String {
+                for (name in names) {
+                    val regex = Regex(
+                        "<(?:[A-Za-z0-9]+:)?${Regex.escape(name)}(?:\\s[^>]*)?>(.*?)</(?:[A-Za-z0-9]+:)?${Regex.escape(name)}>",
+                        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+                    )
+                    val value = regex.find(raw)?.groupValues?.get(1)
+                    if (!value.isNullOrBlank()) return Jsoup.parse(value).text().trim()
+                }
+                return ""
+            }
+            val title = tag("title").replace(Regex("\\s+"), " ").trim()
+            val link = tag("link", "guid")
+            val hash = tag("infoHash", "info_hash").lowercase().let { h ->
+                if (h.matches(Regex("[0-9a-f]{40}"))) h
+                else Regex("([0-9a-fA-F]{40})").find(link)?.groupValues?.get(1)?.lowercase().orEmpty()
+            }
+            if (title.isBlank() || !hash.matches(Regex("[0-9a-f]{40}"))) return@forEach
+            out.add(
+                NyaaRssEntry(
+                    title = title,
+                    link = link,
+                    infoHash = hash,
+                    size = CloudResourceExtractor.parseSize(tag("size")),
+                    seeders = tag("seeders", "seed").toIntOrNull() ?: 0,
+                    leechers = tag("leechers", "leech").toIntOrNull() ?: 0,
+                    pubDate = tag("pubDate")
+                )
+            )
+        }
+        return out.distinctBy { it.infoHash }
+    }
+}
+
+/** Bing RSS 搜索结果解析（作为 360 搜索的备用引擎）。 */
+object BingRssParser {
+    fun searchUrl(query: String, page: Int = 1): String {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val first = (page - 1).coerceAtLeast(0) * 10 + 1
+        return "https://www.bing.com/search?format=rss&q=$encoded&first=$first"
+    }
+
+    fun parse(xml: String): List<WebSearchHit> {
+        val out = mutableListOf<WebSearchHit>()
+        Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL).findAll(xml).forEach { m ->
+            val item = m.groupValues[1]
+            val titleRaw = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL).find(item)?.groupValues?.get(1).orEmpty()
+            val link = Regex("<link>(.*?)</link>", RegexOption.DOT_MATCHES_ALL).find(item)?.groupValues?.get(1)?.trim().orEmpty()
+            val descRaw = Regex("<description>(.*?)</description>", RegexOption.DOT_MATCHES_ALL).find(item)?.groupValues?.get(1).orEmpty()
+            val title = Jsoup.parse(titleRaw).text().trim()
+            val desc = Jsoup.parse(descRaw).text().trim()
+            if (title.length >= 2 && link.startsWith("http")) out.add(WebSearchHit(title, link, desc))
+        }
+        return out.distinctBy { it.href.substringBefore('#').trimEnd('/') }
+    }
+}
+
 /** 360 搜索 HTML 解析：结果链接优先从 data-mdurl 取真实目标地址，摘要保留完整网盘链接与提取码。 */
 object SoSearchParser {
     fun searchUrl(query: String, page: Int = 1): String {
@@ -142,10 +320,9 @@ object CloudResourceExtractor {
         .replace("\\u002F", "/")
 
     fun relevance(keyword: String, text: String): Double {
-        val tokens = keyword.lowercase().split(Regex("""[\s,，。;；|/\\]+""")).map { it.trim() }.filter { it.length >= 1 && it !in stopTokens }
+        val tokens = SearchTokens.tokens(keyword)
         if (tokens.isEmpty()) return 0.6
-        val lower = text.lowercase()
-        val hits = tokens.count { lower.contains(it) }
+        val hits = SearchTokens.matchCount(keyword, text)
         if (hits == 0) return 0.3
         return (0.55 + 0.45 * hits / tokens.size).coerceIn(0.0, 1.0)
     }
@@ -162,13 +339,14 @@ object CloudResourceExtractor {
     }
 
     fun parseSize(text: String): Long {
-        val m = Regex("""(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB)""", RegexOption.IGNORE_CASE).find(text) ?: return 0
+        val m = Regex("""(\d+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)""", RegexOption.IGNORE_CASE).find(text) ?: return 0
         val v = m.groupValues[1].toDoubleOrNull() ?: return 0
         val mult = when (m.groupValues[2].uppercase()) {
-            "TB" -> 1024L * 1024 * 1024 * 1024
-            "GB" -> 1024L * 1024 * 1024
-            "MB" -> 1024L * 1024
-            else -> 1024L
+            "TB", "TIB" -> 1024L * 1024 * 1024 * 1024
+            "GB", "GIB" -> 1024L * 1024 * 1024
+            "MB", "MIB" -> 1024L * 1024
+            "KB", "KIB" -> 1024L
+            else -> 1L
         }
         return (v * mult).toLong()
     }
@@ -189,15 +367,22 @@ class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
             "$keyword 夸克 阿里云盘 蓝奏云 网盘 资源"
         )
         val hits = coroutineScope {
-            queries.map { q ->
-                async(Dispatchers.IO) {
-                    try {
-                        withTimeoutOrNull(7000) {
-                            val html = SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q, page)) }
-                            SoSearchParser.parse(html)
-                        } ?: emptyList()
-                    } catch (_: Throwable) { emptyList() }
-                }
+            queries.flatMap { q ->
+                listOf(
+                    async(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(7000) {
+                                val html = SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q, page)) }
+                                SoSearchParser.parse(html)
+                            } ?: emptyList()
+                        } catch (_: Throwable) { emptyList() }
+                    },
+                    async(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(7000) { BingRssParser.parse(fetch(BingRssParser.searchUrl(q, page))) } ?: emptyList()
+                        } catch (_: Throwable) { emptyList() }
+                    }
+                )
             }.awaitAll()
         }.flatten().distinctBy { it.href.substringBefore('#').trimEnd('/') }
 
@@ -262,8 +447,11 @@ class BuiltinNetdiskSearchSource(private val keyword: String) : SearchSource {
     }
 }
 
-/** 内置公开 BT 索引检索：公共 JSON 索引 + 公开磁力索引页 + 网页磁力扫描，结果统一为可下载磁力链接。 */
-class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
+/** 内置公开 BT 索引：按通道调度多个公开索引/磁力源，结果统一为可下载磁力链接。 */
+class BuiltinBtIndexSource(
+    private val keyword: String,
+    private val enabledProviders: Set<String> = BuiltinSourceCatalog.btIds
+) : SearchSource {
     override val id: String = "builtin_bt_index"
     override val type: SourceType = SourceType.BT
     override val name: String = "公开 BT 索引"
@@ -277,35 +465,95 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
     )
 
     override suspend fun search(keyword: String, page: Int): List<SearchItem> = withContext(Dispatchers.IO) {
+        if (enabledProviders.isEmpty()) return@withContext emptyList()
         val results = coroutineScope {
             val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<SearchItem>>>()
-            jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchApiBay(keyword) } else emptyList() })
-            if (page <= 1 && keyword.any { it.code > 127 }) {
-                // 中文关键词：先通过公开搜索解析英文片名/别名，再查询公开 BT JSON 索引
-                jobs.add(async(Dispatchers.IO) { safe { searchByEnglishAliases(keyword) } })
+            if ("bt_apibay" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchApiBay(keyword) } else emptyList() })
             }
-            jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchMagnetHtml("https://btdig.com/search?q=${enc(keyword)}&p=0", "https://btdig.com", keyword) } else emptyList() })
-            jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchMagnetHtml("https://bt4gprx.com/search?q=${enc(keyword)}&page=1", "https://bt4gprx.com", keyword) } else emptyList() })
-            jobs.add(async(Dispatchers.IO) { safe { searchWebMagnetPages(keyword) } })
-            jobs.awaitAll()
+            if ("bt_torrentscsv" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchTorrentsCsv(keyword) } else emptyList() })
+            }
+            if (page <= 1 && keyword.any { it.code > 127 }) {
+                val aliasTargets = buildSet {
+                    if ("bt_apibay" in enabledProviders) add("bt_apibay")
+                    if ("bt_torrentscsv" in enabledProviders) add("bt_torrentscsv")
+                }
+                if (aliasTargets.isNotEmpty()) {
+                    // 中文关键词：先通过公开搜索解析英文片名/别名，再查询公开 BT JSON 索引
+                    jobs.add(async(Dispatchers.IO) { safe { searchByEnglishAliases(keyword, aliasTargets) } })
+                }
+            }
+            if ("bt_btdig" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) {
+                    if (page <= 1) safe {
+                        searchIndexPage(
+                            "https://btdig.com/search?q=${enc(keyword)}&p=0",
+                            "https://btdig.com",
+                            keyword,
+                            "BTDig"
+                        )
+                    } else emptyList()
+                })
+            }
+            if ("bt_bt4g" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) {
+                    if (page <= 1) safe {
+                        searchIndexPage(
+                            "https://bt4gprx.com/search?q=${enc(keyword)}&page=1",
+                            "https://bt4gprx.com",
+                            keyword,
+                            "BT4G"
+                        )
+                    } else emptyList()
+                })
+            }
+            if ("bt_torrentkitty" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) {
+                    if (page <= 1) safe {
+                        searchIndexPage(
+                            "https://www.torrentkitty.tv/search/${enc(keyword)}/",
+                            "https://www.torrentkitty.tv",
+                            keyword,
+                            "Torrent Kitty"
+                        )
+                    } else emptyList()
+                })
+            }
+            if ("bt_sukebei" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) { safe { searchNyaa("sukebei.nyaa.si", keyword, page, "Sukebei Nyaa") } })
+            }
+            if ("bt_nyaa" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) { safe { searchNyaa("nyaa.si", keyword, page, "Nyaa") } })
+            }
+            if ("bt_javdb" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) { if (page <= 1) safe { searchJavDb(keyword) } else emptyList() })
+            }
+            if ("bt_webscan" in enabledProviders) {
+                jobs.add(async(Dispatchers.IO) { safe { searchWebMagnetPages(keyword) } })
+            }
+            if (jobs.isEmpty()) emptyList() else jobs.awaitAll()
         }.flatten()
         results
             .filter { it.infoHash != null && it.entry.startsWith("magnet:", true) }
             .distinctBy { it.infoHash }
             .sortedWith(compareByDescending<SearchItem> { it.seeds }.thenByDescending { it.relevance })
-            .take(80)
+            .take(100)
     }
 
-    private suspend fun searchByEnglishAliases(keyword: String): List<SearchItem> {
+    private suspend fun searchByEnglishAliases(keyword: String, targets: Set<String>): List<SearchItem> {
         val aliases = resolveEnglishAliases(keyword)
         if (aliases.isEmpty()) return emptyList()
         val out = mutableListOf<SearchItem>()
         aliases.take(2).forEach { alias ->
-            try {
-                out.addAll(searchApiBay(alias))
-            } catch (_: Throwable) { }
+            if ("bt_apibay" in targets) {
+                try { out.addAll(searchApiBay(alias)) } catch (_: Throwable) { }
+            }
+            if ("bt_torrentscsv" in targets) {
+                try { out.addAll(searchTorrentsCsv(alias)) } catch (_: Throwable) { }
+            }
         }
-        return out
+        return out.distinctBy { it.infoHash }
     }
 
     private suspend fun resolveEnglishAliases(keyword: String): List<String> {
@@ -324,9 +572,6 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
         if (!body.trimStart().startsWith("[")) return emptyList()
         val arr = try { JSONArray(body) } catch (_: Throwable) { return emptyList() }
         val out = mutableListOf<SearchItem>()
-        val stop = setOf("the", "a", "an", "of", "to", "in", "on", "and", "or", "for")
-        val tokens = keyword.lowercase().split(Regex("""[\s,，。;；|/\\]+""")).map { it.trim() }
-            .filter { it.length >= 2 && it !in stop }
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id")
@@ -336,12 +581,7 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
             if (rawName.isBlank() || rawName.equals("No results returned", true)) continue
             // 公共索引对非拉丁关键词可能返回默认榜单，按关键词过滤避免混入无关内容
             val title = rawName.replace('.', ' ').replace('_', ' ').replace(Regex("\\s+"), " ").trim()
-            val lower = title.lowercase()
-            if (tokens.isNotEmpty()) {
-                val hits = tokens.count { lower.contains(it) }
-                val required = if (tokens.size <= 2) tokens.size else (tokens.size + 1) / 2
-                if (hits < required) continue
-            }
+            if (!SearchTokens.matches(keyword, title)) continue
             val size = o.optString("size").toLongOrNull() ?: 0L
             val seeds = o.optString("seeders").toIntOrNull() ?: 0
             val leechers = o.optString("leechers").toIntOrNull() ?: 0
@@ -357,65 +597,184 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
                 added = added,
                 keyword = keyword,
                 snippet = "做种 $seeds · 下载 $leechers · ${formatSize(size)}",
-                detail = null
+                detail = null,
+                providerName = "apibay"
             )?.let { out.add(it) }
         }
         return out
     }
 
-    private fun searchMagnetHtml(url: String, baseUrl: String, keyword: String): List<SearchItem> {
-        val html = fetch(url)
-        val doc = Jsoup.parse(html, baseUrl)
+    private suspend fun searchTorrentsCsv(keyword: String): List<SearchItem> {
+        val body = withTimeoutOrNull(7000) { fetch("https://torrents-csv.com/service/search?q=${enc(keyword)}") } ?: return emptyList()
+        if (!body.trimStart().startsWith("{")) return emptyList()
+        val root = try { org.json.JSONObject(body) } catch (_: Throwable) { return emptyList() }
+        val arr = root.optJSONArray("torrents") ?: return emptyList()
         val out = mutableListOf<SearchItem>()
-        val anchors = doc.select("a[href*=/torrent/], a[href*=/magnet/], a[href*=info_hash]")
-        for (a in anchors) {
-            val href = a.absUrl("href").ifBlank { a.attr("href") }
-            val hash = Regex("([0-9a-fA-F]{40})").find(href)?.groupValues?.get(1)?.lowercase() ?: continue
-            val parent = a.parent()?.parent() ?: a.parent()
-            val containerText = (parent?.text() ?: a.text()).trim()
-            if (containerText.length < 3) continue
-            val anchorTitle = a.text().trim()
-            val title = when {
-                anchorTitle.length >= 3 && anchorTitle.length <= 140 && !anchorTitle.equals("magnet", true) -> anchorTitle
-                else -> containerText.substringBefore(" ").take(120)
-            }.ifBlank { keyword }
-            val tokens = keyword.lowercase().split(Regex("""[\s,，。;；|/\\]+""")).map { it.trim() }.filter { it.isNotEmpty() }
-            if (tokens.isNotEmpty() && tokens.none { title.lowercase().contains(it) || containerText.lowercase().contains(it) }) continue
-            val text = (a.parent()?.text().orEmpty() + " " + containerText).take(300)
-            val size = CloudResourceExtractor.parseSize(text)
-            val seeds = Regex("""(?:seeders?|seeds?|做种)\s*[:：]?\s*(\d{1,6})""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val magnet = TorrentParser.buildMagnet(hash, title, trackers)
-            basedItem(title, magnet, hash, size, seeds, 0, 0, keyword, text, href)?.let { out.add(it) }
-            if (out.size >= 30) break
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val hash = o.optString("infohash").lowercase()
+            if (!hash.matches(Regex("[0-9a-f]{40}"))) continue
+            val rawName = o.optString("name")
+            if (rawName.isBlank()) continue
+            val title = rawName.replace('.', ' ').replace('_', ' ').replace(Regex("\\s+"), " ").trim()
+            if (!SearchTokens.matches(keyword, title)) continue
+            val magnet = TorrentParser.buildMagnet(hash, rawName, trackers)
+            val item = basedItem(
+                title = title,
+                magnet = magnet,
+                infoHash = hash,
+                size = o.optLong("size_bytes", 0L),
+                seeds = o.optInt("seeders", 0),
+                leechers = o.optInt("leechers", 0),
+                added = o.optLong("created_unix", 0L) * 1000L,
+                keyword = keyword,
+                snippet = "做种 ${o.optInt("seeders", 0)} · 下载 ${o.optInt("leechers", 0)} · ${formatSize(o.optLong("size_bytes", 0L))}",
+                detail = null,
+                providerName = "Torrents-CSV"
+            )
+            if (item != null) out.add(item)
+            if (out.size >= 60) break
         }
         return out
     }
 
+    /** 解析 HTML 磁力索引页：优先从行内 / 锚点提取 hash 与标题，兼容 BTDig、BT4G、Torrent Kitty 等不同结构。 */
+    private fun searchIndexPage(url: String, baseUrl: String, keyword: String, providerName: String): List<SearchItem> {
+        val html = fetch(url)
+        val doc = Jsoup.parse(html, baseUrl)
+        val out = mutableListOf<SearchItem>()
+        val seen = mutableSetOf<String>()
+        val anchors = doc.select("a[href*=magnet], a[href*=info_hash], a[href*=/torrent/], a[href*=/magnet/], a[href*=/info/]")
+        for (a in anchors) {
+            val href = a.absUrl("href").ifBlank { a.attr("href") }
+            val urnHash = Regex("urn:btih:([A-Za-z0-9]{32,40})", RegexOption.IGNORE_CASE).find(href)?.groupValues?.get(1)
+            val hash = when {
+                urnHash != null -> TorrentParser.normalizeHash(urnHash)
+                else -> Regex("([0-9a-fA-F]{40})").find(href)?.groupValues?.get(1)?.lowercase()
+            } ?: continue
+            if (!hash.matches(Regex("[0-9a-f]{40}")) || !seen.add(hash)) continue
+            val row = a.closest("tr") ?: a.closest("li") ?: a.parent()?.parent() ?: a.parent()
+            val rowText = row?.text().orEmpty().trim()
+            val anchorTitle = a.text().trim().takeIf { it.length in 3..140 && !it.equals("magnet", true) && !it.matches(Regex("[0-9a-fA-F]{40}")) }
+            val titleFromRow = row?.selectFirst("a[href*=/torrent/], a[href*=/detail/], a[href*=/info/], a.torrent_name, td.name a, .torrent_name")
+                ?.text()?.trim()?.takeIf { it.length >= 3 }
+            val matchedTitle = listOfNotNull(titleFromRow, anchorTitle, rowText.takeIf { it.isNotBlank() }?.take(120))
+                .firstOrNull { it.length >= 3 && SearchTokens.matches(keyword, it) }
+                ?: listOfNotNull(titleFromRow, anchorTitle).firstOrNull { it.length >= 3 }
+            val contextText = listOfNotNull(matchedTitle, rowText).joinToString(" ")
+            if (!SearchTokens.matches(keyword, "$contextText $href")) continue
+            val title = (matchedTitle ?: keyword).replace(Regex("\\s+"), " ").trim().take(140)
+            val snippet = rowText.ifBlank { anchorTitle.orEmpty() }.take(300)
+            val size = CloudResourceExtractor.parseSize(snippet)
+            val seeds = Regex("""(?:seeders?|seeds?|做种)\s*[:：]?\s*(\d{1,6})""", RegexOption.IGNORE_CASE).find(snippet)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val magnet = TorrentParser.buildMagnet(hash, title, trackers)
+            basedItem(title, magnet, hash, size, seeds, 0, 0, keyword, snippet, href, providerName)?.let { out.add(it) }
+            if (out.size >= 40) break
+        }
+        if (out.isEmpty()) {
+            val fallback = extractMagnetFromHtml(keyword, url, html, keyword, providerName)
+            fallback.filter { SearchTokens.matches(keyword, it.title) }.forEach { out.add(it) }
+        }
+        return out.distinctBy { it.infoHash }
+    }
+
+    private suspend fun searchNyaa(host: String, keyword: String, page: Int, providerName: String): List<SearchItem> {
+        val url = "https://$host/?page=rss&q=${enc(keyword)}&c=0_0&f=0" + if (page > 1) "&p=${page - 1}" else ""
+        val xml = withTimeoutOrNull(7000) { fetch(url) } ?: return emptyList()
+        val out = mutableListOf<SearchItem>()
+        NyaaRssParser.parse(xml).forEach { entry ->
+            if (!SearchTokens.matches(keyword, entry.title)) return@forEach
+            val magnet = TorrentParser.buildMagnet(entry.infoHash, entry.title, trackers)
+            basedItem(
+                title = entry.title,
+                magnet = magnet,
+                infoHash = entry.infoHash,
+                size = entry.size,
+                seeds = entry.seeders,
+                leechers = entry.leechers,
+                added = parseRfcDate(entry.pubDate),
+                keyword = keyword,
+                snippet = "做种 ${entry.seeders} · 下载 ${entry.leechers} · ${formatSize(entry.size)}",
+                detail = entry.link.takeIf { it.startsWith("http") },
+                providerName = providerName
+            )?.let { out.add(it) }
+        }
+        return out
+    }
+
+    /** JavDB 番号检索：搜索作品页后抓取页面中的 magnet 链接。 */
+    private suspend fun searchJavDb(keyword: String): List<SearchItem> {
+        val searchUrl = "https://javdb.com/search?q=${enc(keyword)}&f=all"
+        val html = withTimeoutOrNull(7000) { fetch(searchUrl) } ?: return emptyList()
+        val doc = Jsoup.parse(html, "https://javdb.com")
+        val detailLinks = doc.select("a[href*=/v/]").mapNotNull { a ->
+            val href = a.absUrl("href").ifBlank { a.attr("href") }
+            if (Regex("/v/[A-Za-z0-9]+").containsMatchIn(href)) href.substringBefore('?').trimEnd('/') else null
+        }.distinct().take(3)
+        val out = mutableListOf<SearchItem>()
+        out.addAll(extractMagnetFromHtml(keyword, searchUrl, html, keyword, "JavDB 番号磁力"))
+        detailLinks.forEach { url ->
+            val pageHtml = try { withTimeoutOrNull(6000) { fetch(url) } ?: "" } catch (_: Throwable) { "" }
+            if (pageHtml.isBlank()) return@forEach
+            val pageDoc = Jsoup.parse(pageHtml, url)
+            val pageTitle = pageDoc.selectFirst("h2.title, h1, title")?.text()
+                ?.replace(Regex("\\s+"), " ")?.trim()?.take(140).orEmpty().ifBlank { keyword }
+            val displayTitle = if (SearchTokens.matches(keyword, pageTitle)) pageTitle else "$keyword · $pageTitle"
+            out.addAll(extractMagnetFromHtml(displayTitle, url, pageHtml, keyword, "JavDB 番号磁力"))
+        }
+        return out.distinctBy { it.infoHash }.take(30)
+    }
+
+    private fun parseRfcDate(text: String): Long {
+        if (text.isBlank()) return 0L
+        return try {
+            java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", java.util.Locale.US).parse(text)?.time ?: 0L
+        } catch (_: Throwable) { 0L }
+    }
+
     private suspend fun searchWebMagnetPages(keyword: String): List<SearchItem> = coroutineScope {
-        val queries = listOf("$keyword magnet", "$keyword bt 种子 磁力 下载")
-        val hits = queries.map { q ->
-            async(Dispatchers.IO) {
-                try {
-                    val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q)) } }
-                        ?: return@async emptyList<WebSearchHit>()
-                    SoSearchParser.parse(html)
-                } catch (_: Throwable) { emptyList() }
-            }
-        }.awaitAll().flatten().distinctBy { it.href }
-        val direct = hits.flatMap { extractMagnetFromHtml(it.title, it.href, it.snippet, keyword) }
-        val pages = hits.filter { hit -> !hit.href.contains("so.com", true) }.take(3)
+        val queries = listOf(
+            "$keyword magnet:?xt=urn:btih",
+            "\"$keyword\" magnet",
+            "$keyword torrent",
+            "$keyword bt 种子 磁力 下载"
+        )
+        val hits = queries.flatMap { q ->
+            listOf(
+                async(Dispatchers.IO) {
+                    try {
+                        val html = withTimeoutOrNull(6000) { SoSearchLimiter.limited { fetch(SoSearchParser.searchUrl(q)) } }
+                            ?: return@async emptyList<WebSearchHit>()
+                        SoSearchParser.parse(html)
+                    } catch (_: Throwable) { emptyList() }
+                },
+                async(Dispatchers.IO) {
+                    try {
+                        withTimeoutOrNull(6000) { BingRssParser.parse(fetch(BingRssParser.searchUrl(q))) } ?: emptyList()
+                    } catch (_: Throwable) { emptyList() }
+                }
+            )
+        }.awaitAll().flatten().filter { SearchTokens.matches(keyword, "${it.title} ${it.snippet}") }.distinctBy { it.href }
+        val direct = hits.flatMap { extractMagnetFromHtml(it.title, it.href, it.snippet, keyword, "网页磁力扫描") }
+        val pages = hits.filter { hit -> !hit.href.contains("so.com", true) && !hit.href.contains("bing.com", true) }.take(6)
         val scanned = pages.map { hit ->
             async(Dispatchers.IO) {
                 try {
                     val html = withTimeoutOrNull(5500) { fetch(hit.href) } ?: return@async emptyList<SearchItem>()
-                    extractMagnetFromHtml(hit.title, hit.href, html, keyword)
+                    extractMagnetFromHtml(hit.title, hit.href, html, keyword, "网页磁力扫描")
                 } catch (_: Throwable) { emptyList() }
             }
         }.awaitAll().flatten()
         (scanned + direct).distinctBy { it.infoHash }
     }
 
-    private fun extractMagnetFromHtml(title: String, pageUrl: String, content: String, keyword: String): List<SearchItem> {
+    private fun extractMagnetFromHtml(
+        title: String,
+        pageUrl: String,
+        content: String,
+        keyword: String,
+        providerName: String
+    ): List<SearchItem> {
         val unescaped = CloudResourceExtractor.unescape(content)
         val out = mutableListOf<SearchItem>()
         val seen = mutableSetOf<String>()
@@ -425,7 +784,7 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
             val info = parsed.data
             if (!seen.add(info.infoHash)) return@forEach
             val displayTitle = info.displayName?.takeIf { it.isNotBlank() } ?: title
-            basedItem(displayTitle, raw, info.infoHash, 0L, 0, 0, 0, keyword, title, pageUrl)?.let { out.add(it) }
+            basedItem(displayTitle, raw, info.infoHash, 0L, 0, 0, 0, keyword, title, pageUrl, providerName)?.let { out.add(it) }
         }
         if (out.size < 20) {
             // 兼容只暴露 40 位 InfoHash 的页面
@@ -435,7 +794,7 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
                 val context = unescaped.substring((m.range.first - 60).coerceAtLeast(0), (m.range.last + 80).coerceAtMost(unescaped.length))
                 if (Regex("""btih|magnet|torrent|种子|磁力""", RegexOption.IGNORE_CASE).containsMatchIn(context)) {
                     val magnet = TorrentParser.buildMagnet(hash, title, trackers)
-                    basedItem(title, magnet, hash, CloudResourceExtractor.parseSize(context), 0, 0, 0, keyword, context, pageUrl)?.let { out.add(it) }
+                    basedItem(title, magnet, hash, CloudResourceExtractor.parseSize(context), 0, 0, 0, keyword, context, pageUrl, providerName)?.let { out.add(it) }
                 }
             }
         }
@@ -452,7 +811,8 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
         added: Long,
         keyword: String,
         snippet: String,
-        detail: String?
+        detail: String?,
+        providerName: String
     ): SearchItem? {
         val cleanTitle = title.trim().ifBlank { "磁力资源" }.take(140)
         val relevance = CloudResourceExtractor.relevance(keyword, cleanTitle)
@@ -463,9 +823,9 @@ class BuiltinBtIndexSource(private val keyword: String) : SearchSource {
             seeds = seeds,
             leechers = leechers,
             time = added,
-            source = name,
+            source = providerName,
             entry = magnet,
-            sourceName = name,
+            sourceName = providerName,
             infoHash = infoHash,
             detailPage = detail,
             relevance = relevance,

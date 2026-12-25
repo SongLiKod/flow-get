@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,14 +36,9 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -132,6 +128,7 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     var bufferedMs by remember { mutableStateOf(0L) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var prepared by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(1f) }
     var mirror by remember { mutableStateOf(false) }
@@ -195,6 +192,24 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         errorText = null
         autoRetryCount = 0
         playbackEnded = false
+    }
+
+    fun togglePlayback() {
+        val pl = player ?: return
+        val ended = pl.playbackState == Player.STATE_ENDED ||
+            (!pl.isPlaying && durationMs > 0 && pl.currentPosition >= durationMs - 250L)
+        if (ended) {
+            // 播完后再次点击播放：从头重播，而不是对 STATE_ENDED 的播放器空调用 play()
+            playbackEnded = false
+            positionMs = 0L
+            previewSeekMs = null
+            pl.seekTo(0L)
+            pl.play()
+        } else if (pl.isPlaying) {
+            pl.pause()
+        } else {
+            pl.play()
+        }
     }
 
     fun buildSource(pl: ExoPlayer, currentTask: com.flowget.app.core.download.TaskSnapshot?, startMs: Long) {
@@ -265,14 +280,24 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         )
         try { pl.setWakeMode(C.WAKE_MODE_LOCAL) } catch (_: Throwable) { }
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (!playing) showControls = true
+            }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) {
-                    prepared = true
-                    val d = pl.duration
-                    if (d != C.TIME_UNSET && d > 0) durationMs = d
-                } else if (state == Player.STATE_ENDED) {
-                    playbackEnded = true
+                when (state) {
+                    Player.STATE_BUFFERING -> buffering = true
+                    Player.STATE_READY -> {
+                        buffering = false
+                        prepared = true
+                        val d = pl.duration
+                        if (d != C.TIME_UNSET && d > 0) durationMs = d
+                    }
+                    Player.STATE_ENDED -> {
+                        buffering = false
+                        playbackEnded = true
+                    }
+                    else -> { }
                 }
             }
             override fun onTracksChanged(t: Tracks) { tracks = t }
@@ -407,7 +432,13 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             sleepAt = 0L
         }
     }
-    // 首次通知权限/PiP 等
+    // 播放中自动隐藏控制层；暂停、拖动进度与弹窗操作时保持可见
+    LaunchedEffect(showControls, isPlaying, previewSeekMs) {
+        if (showControls && isPlaying && previewSeekMs == null) {
+            delay(3600)
+            showControls = false
+        }
+    }
 
     val currentTask = task
     val isPartialProxy = taskId != null && currentTask != null && currentTask.status != TaskState.COMPLETED.name && currentTask.type != "M3U8" && currentTask.type != "DASH" && currentTask.type != "SHORTVIDEO"
@@ -424,13 +455,10 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
 
     Box(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0A1424), Color.Black)))
-            .pointerInput(player) {
+            .pointerInput(player, durationMs) {
                 detectTapGestures(
                     onTap = { showControls = !showControls },
-                    onDoubleTap = {
-                        val pl = player ?: return@detectTapGestures
-                        if (pl.isPlaying) pl.pause() else pl.play()
-                    }
+                    onDoubleTap = { togglePlayback() }
                 )
             }
             .pointerInput(player, maxSeekMs, durationMs) {
@@ -519,16 +547,39 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
             }
         )
         if (!prepared && errorText == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    FlowLogoBadge(size = 52.dp, shapeRadius = 17.dp)
-                    Spacer(Modifier.height(14.dp))
-                    CircularProgressIndicator(color = FlowTokens.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xB80B1322))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                        .padding(horizontal = 26.dp, vertical = 22.dp)
+                ) {
+                    FlowLogoBadge(size = 48.dp, shapeRadius = 16.dp)
+                    Spacer(Modifier.height(12.dp))
+                    CircularProgressIndicator(color = FlowTokens.Cyan, strokeWidth = 3.dp, modifier = Modifier.size(24.dp))
                     Spacer(Modifier.height(10.dp))
                     val loadingText = if (taskId != null && task?.status == TaskState.COMPLETED.name && !playlistResolved) {
                         "正在解析视频列表与压缩包内容…"
                     } else "正在准备播放…"
-                    Text(loadingText, color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
+                    Text(loadingText, color = Color.White.copy(alpha = 0.86f), fontSize = 12.sp)
+                }
+            }
+        }
+        if (prepared && buffering && errorText == null && !pip && previewSeekMs == null) {
+            Box(Modifier.align(Alignment.Center), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xB30B1322))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(color = FlowTokens.CyanSoft, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("缓冲中…", color = Color.White, fontSize = 11.5.sp)
                 }
             }
         }
@@ -581,49 +632,64 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
         }
         if (!pip) {
             if (showControls || previewSeekMs != null || !isPlaying) {
-                // 顶部栏
-                Row(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0x99101A2B))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // 顶部渐变遮罩与悬浮操作
+                Box(
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color(0xD9050A12), Color(0x80050A12), Color.Transparent)))
+                        .padding(top = 8.dp, bottom = 28.dp)
                 ) {
-                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回", tint = Color.White) }
-                    Column(Modifier.weight(1f)) {
-                        Text(displayTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (currentTask != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(FlowTokens.Cyan))
-                                Spacer(Modifier.width(5.dp))
-                                val subText = buildString {
-                                    append(if (currentTask.status == TaskState.COMPLETED.name) "本地播放" else "边下边播")
-                                    if (playlist.size > 1) append(" · 第 ${playlistIndex + 1}/${playlist.size} 集")
-                                    if (currentTask.speed > 0) append(" · ${Formatters.speed(currentTask.speed)}")
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.size(40.dp).clip(CircleShape)
+                                .background(Color(0x66101A2B))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                        ) { Icon(Icons.Default.ArrowBack, "返回", tint = Color.White, modifier = Modifier.size(21.dp)) }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(displayTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val statusText = buildString {
+                                when {
+                                    currentTask != null -> {
+                                        append(if (currentTask.status == TaskState.COMPLETED.name) "本地播放" else "边下边播")
+                                        if (playlist.size > 1) append(" · 第 ${playlistIndex + 1}/${playlist.size} 集")
+                                        if (currentTask.speed > 0) append(" · ${Formatters.speed(currentTask.speed)}")
+                                    }
+                                    playlist.size > 1 -> append("第 ${playlistIndex + 1}/${playlist.size} 集")
+                                    path != null -> append("本地视频")
                                 }
-                                Text(subText, color = Color(0xFFCBD9EC), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (statusText.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+                                    Box(
+                                        Modifier.size(5.dp).clip(CircleShape).background(
+                                            if (currentTask != null && currentTask.status != TaskState.COMPLETED.name) FlowTokens.Amber else FlowTokens.CyanSoft
+                                        )
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(statusText, color = Color(0xFFCBD9EC), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
+                        if (playlist.size > 1) {
+                            PlayerTopActionButton(Icons.Default.PlaylistPlay, "选集", label = "${playlistIndex + 1}/${playlist.size}") { showPlaylist = true }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        PlayerTopActionButton(Icons.Default.Settings, "音轨字幕") { showTracks = true }
+                        Spacer(Modifier.width(6.dp))
+                        PlayerTopActionButton(Icons.Default.MoreVert, "更多") { showMenu = true }
                     }
-                    if (playlist.size > 1) {
-                        IconButton(onClick = { showPlaylist = true }) { Icon(Icons.Default.PlaylistPlay, "选集", tint = Color.White) }
-                    }
-                    IconButton(onClick = { showTracks = true }) { Icon(Icons.Default.Settings, "音轨字幕", tint = Color.White) }
-                    IconButton(onClick = { showMenu = true }) { Icon(Icons.Default.MoreVert, "更多", tint = Color.White) }
                 }
                 // 下载联动状态条
                 if (currentTask != null && currentTask.status != TaskState.COMPLETED.name) {
-                    Column(Modifier.align(Alignment.TopCenter).padding(top = 76.dp).fillMaxWidth().padding(horizontal = 14.dp)) {
+                    Column(Modifier.align(Alignment.TopCenter).padding(top = 84.dp).fillMaxWidth().padding(horizontal = 14.dp)) {
                         val t = currentTask
                         Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0x99101A2B))
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xCC101A2B))
                                 .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
@@ -648,111 +714,49 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
                         }
                     }
                 }
-                // 播放控制
-                Column(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                        .background(Color(0xE60B1322))
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+                // 底部控制区
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3070E1A), Color(0xFF070E1A))))
+                        .padding(top = 36.dp)
                 ) {
-                    if (previewSeekMs != null) {
-                        Text("${Formatters.duration(previewSeekMs!!)} / ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)} · 可播区间 ${Formatters.duration(maxSeekMs)}", color = Color.White, fontSize = 12.sp)
-                    }
-                    val sliderMax = (maxSeekMs / 1000f).coerceAtLeast(1f)
-                    val sliderValue = ((previewSeekMs ?: positionMs) / 1000f).coerceIn(0f, sliderMax)
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = { v -> previewSeekMs = (v * 1000).toLong().coerceAtMost(maxSeekMs) },
-                        onValueChangeFinished = {
-                            val target = previewSeekMs
-                            if (target != null) {
-                                val clamped = target.coerceIn(0L, maxSeekMs)
-                                if (isPartialProxy && target > maxSeekMs) vm.toast("只能拖动到已下载区间")
-                                player?.seekTo(clamped)
-                            }
-                            previewSeekMs = null
+                    PlayerBottomPanel(
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        bufferedMs = bufferedMs,
+                        maxSeekMs = maxSeekMs,
+                        previewSeekMs = previewSeekMs,
+                        isPartialProxy = isPartialProxy,
+                        isPlaying = isPlaying,
+                        playbackSpeed = player?.playbackParameters?.speed ?: 1f,
+                        playlistSize = playlist.size,
+                        playlistIndex = playlistIndex,
+                        onPreviewSeek = { previewSeekMs = it },
+                        onSeek = { target, beyond ->
+                            if (beyond && isPartialProxy) vm.toast("只能拖动到已下载区间（当前可播 ${Formatters.duration(maxSeekMs)}）")
+                            val clamped = target.coerceIn(0L, maxSeekMs)
+                            positionMs = clamped
+                            player?.seekTo(clamped)
                         },
-                        valueRange = 0f..sliderMax,
-                        colors = androidx.compose.material3.SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = FlowTokens.CyanSoft,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.20f),
-                            activeTickColor = Color.Transparent,
-                            inactiveTickColor = Color.Transparent
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(Formatters.duration(previewSeekMs ?: positionMs), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.width(8.dp))
-                        Text("/ ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)}", color = Color(0xFF9DB0C9), fontSize = 11.5.sp)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            "可播 ${Formatters.duration(maxSeekMs)}${if (isPartialProxy) " · 已下载区间" else ""}",
-                            color = FlowTokens.CyanSoft,
-                            fontSize = 10.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(FlowTokens.Cyan.copy(alpha = 0.14f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceIn(0L, maxSeekMs)) } }) { Icon(Icons.Default.SkipPrevious, "后退10秒", tint = Color.White) }
-                        Box(
-                            Modifier
-                                .size(58.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(FlowTokens.primaryGradient)
-                                .clickable {
-                                    val pl = player ?: return@clickable
-                                    if (pl.isPlaying) pl.pause() else pl.play()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "播放/暂停", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceIn(0L, maxSeekMs)) } }) { Icon(Icons.Default.SkipNext, "前进10秒", tint = Color.White) }
-                        IconButton(onClick = { showSpeed = true }) {
-                            Text(
-                                "${player?.playbackParameters?.speed ?: 1f}x",
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.White.copy(alpha = 0.10f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        IconButton(onClick = { toggleOrientation(activity) }) { Icon(Icons.Default.ScreenRotation, "旋转", tint = Color.White) }
-                        IconButton(onClick = {
+                        onTogglePlay = { togglePlayback() },
+                        onSeekBy = { delta ->
+                            player?.let {
+                                val target = (it.currentPosition + delta).coerceIn(0L, maxSeekMs)
+                                positionMs = target
+                                it.seekTo(target)
+                            }
+                        },
+                        onOpenSpeed = { showSpeed = true },
+                        onRotate = { toggleOrientation(activity) },
+                        onPip = {
                             try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     activity?.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
                                 } else vm.toast("当前系统版本不支持画中画")
                             } catch (t: Throwable) { vm.toast("画中画启动失败：${t.message}") }
-                        }) { Icon(Icons.Default.PictureInPicture, "小窗", tint = Color.White) }
-                    }
-                }
-            }
-            // 字幕文本（外挂或内嵌由 PlayerView 渲染；简易叠加提示）
-            previewSeekMs?.let { target ->
-                Box(Modifier.align(Alignment.Center), contentAlignment = Alignment.Center) {
-                    Text(
-                        "${Formatters.duration(target)} / ${Formatters.duration(if (durationMs > 0) durationMs else maxSeekMs)}",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xB30E1929))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                        },
+                        onOpenPlaylist = { showPlaylist = true },
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                     )
                 }
             }
@@ -760,70 +764,75 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     }
 
     if (showMenu) {
-        AlertDialog(
-            onDismissRequest = { showMenu = false },
-            title = { Text("播放设置") },
-            text = {
-                Column {
-                    if (playlist.size > 1) {
-                        MenuRow("选集（共 ${playlist.size} 集，当前第 ${playlistIndex + 1} 集）") { showMenu = false; showPlaylist = true }
-                        if (playlistIndex > 0) MenuRow("上一集 · ${playlist[playlistIndex - 1].name.take(28)}") {
-                            showMenu = false; selectEpisode(playlistIndex - 1)
-                        }
-                        if (playlistIndex < playlist.size - 1) MenuRow("下一集 · ${playlist[playlistIndex + 1].name.take(28)}") {
-                            showMenu = false; selectEpisode(playlistIndex + 1)
-                        }
-                    }
-                    MenuRow("倍速：${player?.playbackParameters?.speed ?: 1f}x") { showMenu = false; showSpeed = true }
-                    MenuRow("画面缩放 ${"%.2f".format(zoom)}x / 比例：${when (resizeMode) { AspectRatioFrameLayout.RESIZE_MODE_FIT -> "适应"; AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "填充"; AspectRatioFrameLayout.RESIZE_MODE_FILL -> "拉伸"; else -> "裁剪" }}") { }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("缩放", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.width(44.dp))
-                        Slider(value = zoom, onValueChange = { zoom = it.coerceIn(1f, 2.5f) }, valueRange = 1f..2.5f, modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT }) { Text("适应") }
-                        TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM }) { Text("填充") }
-                        TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL }) { Text("拉伸") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { rotation = (rotation + 90) % 360 }) { Text("旋转 90°") }
-                        TextButton(onClick = { mirror = !mirror }) { Text(if (mirror) "取消镜像" else "镜像") }
-                        TextButton(onClick = { rotation = 0; zoom = 1f; mirror = false }) { Text("重置画面") }
-                    }
-                    MenuRow("加载外挂字幕（VTT / SRT）") { showMenu = false; subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "text/vtt")) }
-                    MenuRow("在线字幕匹配") { showMenu = false; onlineQuery = displayTitle; onlineEndpoint = settings.subtitleSearchUrl; onlineMessage = null; onlineResults = emptyList(); showOnlineSubtitle = true }
-                    if (subtitleUri != null) MenuRow("已加载字幕：${subtitleUri.toString().takeLast(36)}（点击卸载）") { subtitleUri = null; pendingPosition = player?.currentPosition ?: 0L; prepared = false }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("字幕字号 ${"%.1f".format(settings.subtitleSize)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(110.dp))
-                        Slider(value = settings.subtitleSize, onValueChange = { scope.launch { vm.settingsRepo.update { s -> s.copy(subtitleSize = it) } } }, valueRange = 0.7f..1.8f, modifier = Modifier.weight(1f))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("字幕位置 ${settings.subtitlePosition}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(110.dp))
-                        Slider(value = settings.subtitlePosition.toFloat(), onValueChange = { scope.launch { vm.settingsRepo.update { s -> s.copy(subtitlePosition = it.toInt()) } } }, valueRange = 10f..95f, modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { scope.launch { vm.settingsRepo.update { s -> s.copy(subtitleColor = "#FFFFFFFF") } } }) { Text("白色字幕") }
-                        TextButton(onClick = { scope.launch { vm.settingsRepo.update { s -> s.copy(subtitleColor = "#FFFFEB3B") } } }) { Text("黄色字幕") }
-                    }
-                    MenuRow("后台音频播放") {
-                        showMenu = false
-                        val activeFile = playlist.getOrNull(playlistIndex)?.takeIf { it.exists() }
-                        val url = when {
-                            activeFile != null -> Uri.fromFile(activeFile).toString()
-                            path != null -> Uri.fromFile(File(path)).toString()
-                            currentTask?.status == TaskState.COMPLETED.name && currentTask.savePath != null -> Uri.fromFile(File(currentTask.savePath!!)).toString()
-                            currentTask != null -> vm.container.proxyServer.localUrl(currentTask.id)
-                            else -> ""
-                        }
-                        AudioPlaybackService.play(context, url, displayTitle, player?.currentPosition ?: 0L)
-                        vm.toast("已开始后台音频播放（通知栏可控制）")
-                    }
-                    MenuRow("睡眠定时") { showMenu = false; showSleep = true }
-                    MenuRow("投屏到电视（DLNA）") { showMenu = false; showCast = true }
-                    MenuRow("音轨 / 字幕轨道") { showMenu = false; showTracks = true }
-                }
+        PlayerSettingsSheet(
+            displayTitle = displayTitle,
+            playlistSize = playlist.size,
+            playlistIndex = playlistIndex,
+            playlistCurrentName = activePlaylistFile?.name,
+            playbackSpeed = player?.playbackParameters?.speed ?: 1f,
+            zoom = zoom,
+            mirror = mirror,
+            rotation = rotation,
+            resizeMode = resizeMode,
+            hasSubtitle = subtitleUri != null,
+            subtitleLabel = subtitleUri?.lastPathSegment ?: subtitleUri?.toString()?.takeLast(32).orEmpty(),
+            subtitleSize = settings.subtitleSize,
+            subtitlePosition = settings.subtitlePosition,
+            subtitleColor = settings.subtitleColor,
+            sleepActive = sleepAt > System.currentTimeMillis(),
+            onDismiss = { showMenu = false },
+            onOpenPlaylist = { showMenu = false; showPlaylist = true },
+            onPreviousEpisode = { showMenu = false; if (playlistIndex > 0) selectEpisode(playlistIndex - 1) },
+            onNextEpisode = { showMenu = false; if (playlistIndex < playlist.size - 1) selectEpisode(playlistIndex + 1) },
+            onSpeedChange = { spd -> player?.setPlaybackSpeed(spd) },
+            onZoomChange = { zoom = it.coerceIn(1f, 2.5f) },
+            onRotate = { rotation = (rotation + 90) % 360 },
+            onToggleMirror = { mirror = !mirror },
+            onResetFrame = { rotation = 0; zoom = 1f; mirror = false },
+            onResizeModeChange = { resizeMode = it },
+            onLoadSubtitle = {
+                showMenu = false
+                subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "text/vtt"))
             },
-            confirmButton = { TextButton(onClick = { showMenu = false }) { Text("关闭") } }
+            onOnlineSubtitle = {
+                showMenu = false
+                onlineQuery = displayTitle
+                onlineEndpoint = settings.subtitleSearchUrl
+                onlineMessage = null
+                onlineResults = emptyList()
+                showOnlineSubtitle = true
+            },
+            onRemoveSubtitle = {
+                subtitleUri = null
+                pendingPosition = player?.currentPosition ?: 0L
+                prepared = false
+                vm.toast("已卸载字幕")
+            },
+            onSubtitleSizeChange = { size ->
+                scope.launch { vm.settingsRepo.update { s -> s.copy(subtitleSize = size.coerceIn(0.7f, 1.8f)) } }
+            },
+            onSubtitlePositionChange = { pos ->
+                scope.launch { vm.settingsRepo.update { s -> s.copy(subtitlePosition = pos.coerceIn(10, 95)) } }
+            },
+            onSubtitleColorChange = { color ->
+                scope.launch { vm.settingsRepo.update { s -> s.copy(subtitleColor = color) } }
+            },
+            onBackgroundAudio = {
+                showMenu = false
+                val activeFile = playlist.getOrNull(playlistIndex)?.takeIf { it.exists() }
+                val url = when {
+                    activeFile != null -> Uri.fromFile(activeFile).toString()
+                    path != null -> Uri.fromFile(File(path)).toString()
+                    currentTask?.status == TaskState.COMPLETED.name && currentTask.savePath != null -> Uri.fromFile(File(currentTask.savePath!!)).toString()
+                    currentTask != null -> vm.container.proxyServer.localUrl(currentTask.id)
+                    else -> ""
+                }
+                AudioPlaybackService.play(context, url, displayTitle, player?.currentPosition ?: 0L)
+                vm.toast("已开始后台音频播放（通知栏可控制）")
+            },
+            onSleepTimer = { showMenu = false; showSleep = true },
+            onCast = { showMenu = false; showCast = true },
+            onTracks = { showMenu = false; showTracks = true }
         )
     }
 
@@ -873,25 +882,10 @@ fun PlayerScreen(vm: MainViewModel, taskId: String?, path: String?, titleArg: St
     }
 
     if (showSpeed) {
-        AlertDialog(
-            onDismissRequest = { showSpeed = false },
-            title = { Text("播放倍速") },
-            text = {
-                Column {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0.5f, 0.75f, 1f).forEach { spd ->
-                            OutlinedButton(onClick = { player?.setPlaybackSpeed(spd); showSpeed = false }) { Text("${spd}x") }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1.25f, 1.5f, 2f).forEach { spd ->
-                            OutlinedButton(onClick = { player?.setPlaybackSpeed(spd); showSpeed = false }) { Text("${spd}x") }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSpeed = false }) { Text("关闭") } }
+        PlayerSpeedChooser(
+            playbackSpeed = player?.playbackParameters?.speed ?: 1f,
+            onSelect = { spd -> player?.setPlaybackSpeed(spd); showSpeed = false },
+            onDismiss = { showSpeed = false }
         )
     }
 

@@ -69,7 +69,6 @@ import com.flowget.app.core.download.DownloadRequest
 import com.flowget.app.core.download.TaskType
 import com.flowget.app.core.file.FileOpener
 import com.flowget.app.core.netdisk.NetdiskRecognizer
-import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.task.IntentLinkParser
 import com.flowget.app.feature.browser.BrowserScreen
 import com.flowget.app.feature.browser.NetdiskScreen
@@ -208,8 +207,8 @@ class MainActivity : ComponentActivity() {
             pendingRoute = "netdisk"
             return true
         }
-        val host = try { Uri.parse(text).host.orEmpty() } catch (_: Throwable) { "" }
-        if (AdapterRegistry.list().any { it.id != "general" && it.domains.any { d -> host.contains(d, true) } } || listOf("douyin.com", "kuaishou.com", "xiaohongshu.com", "bilibili.com", "b23.tv", "channels.weixin.qq.com").any { text.contains(it, true) }) {
+        if (container.shortVideoParser.isShortVideoShare(text) ||
+            listOf("douyin.com", "kuaishou.com", "xiaohongshu.com", "bilibili.com", "b23.tv", "channels.weixin.qq.com").any { text.contains(it, true) }) {
             container.appScope.launch { container.pendingShortVideoText.value = text }
             pendingRoute = "shorts"
             return true

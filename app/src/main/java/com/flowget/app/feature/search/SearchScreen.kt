@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,8 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -78,12 +82,15 @@ import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.download.DownloadRequest
 import com.flowget.app.core.download.TaskType
 import com.flowget.app.core.netdisk.NetdiskRecognizer
+import com.flowget.app.core.search.BuiltinSourceCatalog
+import com.flowget.app.core.search.BuiltinSourceInfo
 import com.flowget.app.core.search.ImageSearchResponse
 import com.flowget.app.core.search.ImageSearchResult
 import com.flowget.app.core.search.ResultType
 import com.flowget.app.core.search.SearchFilter
 import com.flowget.app.core.search.SearchItem
 import com.flowget.app.core.search.SearchResponse
+import com.flowget.app.core.search.SourceType
 import com.flowget.app.data.db.SearchFavoriteEntity
 import com.flowget.app.data.db.SearchSourceEntity
 import com.flowget.app.feature.common.FlowTopBar
@@ -153,6 +160,7 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
     var sizePreset by remember { mutableStateOf("ANY") }
     var timePreset by remember { mutableStateOf(0) }
     var sortBy by remember { mutableStateOf("RELEVANCE") }
+    var showFilters by remember { mutableStateOf(false) }
 
     fun currentFilter(): SearchFilter = SearchFilter(
         fileTypes = if (fileType == "ALL") emptySet() else setOf(fileType),
@@ -182,11 +190,12 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         val userEnabled = sources.count { it.enabled }
-        InfoBanner(
-            if (userEnabled == 0) "内置三通道已启用：网页搜索（${searchEngineLabel(settings.searchEngine)} / 360 备用）、网盘分享检索、公开 BT 磁力索引；结果按直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组。可在「源管理」添加自定义源扩展结果。"
-            else "内置网页搜索 + 网盘检索 + 公开 BT 索引，已叠加 $userEnabled 个自定义搜索源；结果按直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组展示。"
-        )
-        Spacer(Modifier.height(8.dp))
+        val disabledBuiltins = settings.disabledBuiltinSources
+        val baseEnabled = BuiltinSourceCatalog.baseSources.count { it.id !in disabledBuiltins }
+        val btEnabled = BuiltinSourceCatalog.btProviders.count { it.id !in disabledBuiltins }
+        val customSources = if (userEnabled > 0) " + $userEnabled 自定义源" else ""
+        InfoBanner("内置通道：$baseEnabled/${BuiltinSourceCatalog.baseSources.size} 基础 · $btEnabled/${BuiltinSourceCatalog.btProviders.size} BT$customSources；可在「源管理」启停。")
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IosSearchField(
                 value = query,
@@ -199,8 +208,8 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                 if (searching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text("搜索")
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val types = listOf(null to "全部", ResultType.DIRECT to "直链", ResultType.BT to "BT/磁力", ResultType.MEDIA to "网页媒体", ResultType.CLOUD to "网盘分享", ResultType.WEB to "网页")
             types.forEach { (t, label) ->
                 SelectChip(label, if (t == null) typeFilter.isEmpty() else typeFilter.contains(t)) {
@@ -208,24 +217,86 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("ALL" to "全部类型", "VIDEO" to "视频", "AUDIO" to "音频", "DOC" to "文档", "ARCHIVE" to "压缩包", "OTHER" to "其他").forEach { (k, label) ->
-                SelectChip(label, fileType == k) { fileType = k }
+        Spacer(Modifier.height(10.dp))
+        val activeFilterCount = listOf(fileType != "ALL", sizePreset != "ANY", timePreset != 0, sortBy != "RELEVANCE").count { it }
+        val filterSummary = listOf(
+            if (fileType == "ALL") "" else fileTypeLabel(fileType),
+            when (sizePreset) { "S" -> "<100MB"; "M" -> "≥1GB"; else -> "" },
+            when (timePreset) { 7 -> "7天内"; 30 -> "30天内"; else -> "" },
+            when (sortBy) { "SIZE" -> "按大小"; "SEEDS" -> "按做种"; else -> "" }
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { showFilters = !showFilters },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                modifier = Modifier.height(38.dp)
+            ) {
+                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(if (activeFilterCount > 0) "筛选与排序 · $activeFilterCount" else "筛选与排序", fontSize = 12.5.sp)
+                Spacer(Modifier.width(2.dp))
+                Icon(if (showFilters) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            if (filterSummary.isNotBlank()) {
+                Spacer(Modifier.width(10.dp))
+                Text(filterSummary, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("ANY" to "任意大小", "S" to "<100MB", "M" to "≥1GB").forEach { (k, label) -> SelectChip(label, sizePreset == k) { sizePreset = k } }
-            listOf(0 to "不限时间", 7 to "7天内", 30 to "30天内").forEach { (k, label) -> SelectChip(label, timePreset == k) { timePreset = k } }
-            listOf("RELEVANCE" to "相关度", "SIZE" to "大小", "SEEDS" to "做种数").forEach { (k, label) -> SelectChip("排序:$label", sortBy == k) { sortBy = k } }
+        if (showFilters) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 1.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SearchFilterGroup(
+                        "文件类型",
+                        listOf("ALL" to "全部类型", "VIDEO" to "视频", "AUDIO" to "音频", "DOC" to "文档", "ARCHIVE" to "压缩包", "OTHER" to "其他").map { (k, label) ->
+                            Triple(label, fileType == k) { fileType = k }
+                        }
+                    )
+                    SearchFilterGroup(
+                        "大小",
+                        listOf("ANY" to "任意大小", "S" to "<100MB", "M" to "≥1GB").map { (k, label) ->
+                            Triple(label, sizePreset == k) { sizePreset = k }
+                        }
+                    )
+                    SearchFilterGroup(
+                        "时间",
+                        listOf(0 to "不限时间", 7 to "7天内", 30 to "30天内").map { (k, label) ->
+                            Triple(label, timePreset == k) { timePreset = k }
+                        }
+                    )
+                    SearchFilterGroup(
+                        "排序",
+                        listOf("RELEVANCE" to "相关度", "SIZE" to "大小", "SEEDS" to "做种数").map { (k, label) ->
+                            Triple(label, sortBy == k) { sortBy = k }
+                        }
+                    )
+                    if (activeFilterCount > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = {
+                                fileType = "ALL"; sizePreset = "ANY"; timePreset = 0; sortBy = "RELEVANCE"
+                            }) { Text("重置筛选", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
         }
         if (searching) {
-            LinearProgressRow("正在聚合网页、网盘分享与公开 BT 索引（并行检索，部分来源超时不影响其他结果）…")
+            LinearProgressRow("正在聚合内置网页、网盘与 BT 通道（并行检索，部分来源超时不影响其他结果）…")
         }
         error?.let { InfoBanner(it, warning = true); Spacer(Modifier.height(8.dp)) }
         if (history.isNotEmpty() && response == null && !searching) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(12.dp))
             Text("最近搜索", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(Modifier.height(7.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 history.take(12).forEach { h -> SelectChip(h.keyword.take(16), false) { runSearch(h.keyword) } }
             }
         }
@@ -241,11 +312,20 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                 Spacer(Modifier.height(4.dp))
                 InfoBanner("部分来源失败（不影响其他结果）：\n" + resp.errors.entries.joinToString("\n") { "${it.key}：${it.value}" }, warning = true)
             }
+            if (resp.notes.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    resp.notes.entries.joinToString("\n") { "${it.key}：${it.value}" },
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (filtered.isEmpty() && !searching) {
                 Spacer(Modifier.height(16.dp))
                 val looksExactCode = Regex("""^[A-Za-z]{2,12}[-_ ]?\d{2,8}(?:[-_ ]\d{2,6})?$""").matches(query.trim())
                 Text(
-                    if (looksExactCode) "未找到「$query」的精确匹配结果。已只保留编号匹配内容，可尝试切换默认搜索引擎（设置 → 浏览器）或直接在内置浏览器中搜索。"
+                    if (looksExactCode) "未找到「$query」的精确匹配结果。BT 结果取决于已启用的 BT 通道与索引是否收录该编号；可在「源管理」开启更多 BT 通道（如 BTDig / BT4G / Torrent Kitty / Sukebei Nyaa / JavDB）后重试。"
                     else "未找到匹配结果，可调整筛选条件或添加更多搜索源。",
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -263,6 +343,19 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                     SearchResultCard(vm, item, onOpenBrowser, onOpenNetdisk)
                     Spacer(Modifier.height(8.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchFilterGroup(title: String, chips: List<Triple<String, Boolean, () -> Unit>>) {
+    Column {
+        Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(7.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            chips.forEach { (label, selected, onClick) ->
+                SelectChip(label, selected, onClick)
             }
         }
     }
@@ -354,6 +447,29 @@ private fun SearchResultCard(vm: MainViewModel, item: SearchItem, onOpenBrowser:
 }
 
 @Composable
+private fun BuiltinToggleRow(info: BuiltinSourceInfo, enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(info.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                TagBadge(
+                    info.badge,
+                    when (info.type) {
+                        SourceType.BT -> FlowTokens.Violet
+                        SourceType.WEB -> FlowTokens.Blue
+                        SourceType.CLOUD -> FlowTokens.Cyan
+                        else -> FlowTokens.Green
+                    }
+                )
+            }
+            Text(info.description, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = enabled, onCheckedChange = onToggle)
+    }
+}
+
+@Composable
 private fun SourceManagerTab(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     val settings by vm.settings.collectAsState()
@@ -365,23 +481,57 @@ private fun SourceManagerTab(vm: MainViewModel) {
     var exportText by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        InfoBanner("内置网页搜索、网盘分享检索与公开 BT 磁力索引默认启用，无需配置；自定义索引源可自行添加、启用/禁用与删除。支持 JSON API（{keyword}/{page} 模板与字段映射）、HTML 页面磁力/链接提取与 Torznab/RSS 接口。")
+        InfoBanner("内置通道和自定义源都在本页管理：内置 BT 通道可按需启停；自定义源可添加、启用/禁用、编辑与删除，支持 JSON API、HTML 磁力提取、Torznab/RSS。")
         Spacer(Modifier.height(8.dp))
-        SectionCard(title = "内置多通道检索（始终启用，无需配置）") {
+        val disabledBuiltins = settings.disabledBuiltinSources
+        val enabledBt = BuiltinSourceCatalog.btProviders.count { it.id !in disabledBuiltins }
+        SectionCard(title = "内置通道管理（${BuiltinSourceCatalog.baseSources.size + enabledBt}/${BuiltinSourceCatalog.all.size} 已启用）") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TagBadge("网页", FlowTokens.Blue)
-                TagBadge("网盘检索", FlowTokens.Cyan)
-                TagBadge("BT · 磁力", FlowTokens.Violet)
+                TagBadge("网盘", FlowTokens.Cyan)
+                TagBadge("BT · $enabledBt", FlowTokens.Violet)
                 TagBadge(searchEngineLabel(settings.searchEngine), FlowTokens.Green)
             }
             Spacer(Modifier.height(8.dp))
-            Text("• 网页通道：主搜索引擎 + 360 备用多查询并行，自动抓取命中结果页提取直链、m3u8/mpd/mp4 与磁力链接\n• 网盘通道：定向检索百度 / 夸克 / 阿里 / 115 / 天翼 / 蓝奏分享，从标题、摘要与结果页正文提取分享链接与提取码\n• BT 通道：查询公开 BT JSON 索引与公开磁力索引页，并扫描网页中的 magnet 链接与 InfoHash\n• 结果统一归一化到直链 / BT 磁力 / 网页媒体 / 网盘分享 / 网页分组，可继续在对应页面解析或下载", fontSize = 12.sp, lineHeight = 18.sp)
+            BuiltinSourceCatalog.baseSources.forEach { info ->
+                BuiltinToggleRow(info, info.id !in disabledBuiltins) { enabled ->
+                    scope.launch {
+                        vm.container.settingsRepo.setBuiltinSourceEnabled(info.id, enabled)
+                        vm.toast("${info.name}已${if (enabled) "启用" else "停用"}")
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
-            Text("内置通道仅访问公开搜索页、公开分享链接与公开索引接口，不预装任何资源站点；自定义源完全由你自行管理。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("内置 BT 通道", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    scope.launch {
+                        vm.container.settingsRepo.setBuiltinSourcesEnabled(BuiltinSourceCatalog.btIds, true)
+                        vm.toast("已启用全部 BT 通道")
+                    }
+                }) { Text("全部启用", fontSize = 11.sp) }
+                TextButton(onClick = {
+                    scope.launch {
+                        vm.container.settingsRepo.setBuiltinSourcesEnabled(BuiltinSourceCatalog.btIds, false)
+                        vm.toast("已关闭全部 BT 通道")
+                    }
+                }) { Text("全部关闭", fontSize = 11.sp) }
+            }
+            BuiltinSourceCatalog.btProviders.forEach { info ->
+                BuiltinToggleRow(info, info.id !in disabledBuiltins) { enabled ->
+                    scope.launch {
+                        vm.container.settingsRepo.setBuiltinSourceEnabled(info.id, enabled)
+                        vm.toast("${info.name}已${if (enabled) "启用" else "停用"}")
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("番号类关键词优先开启 BTDig、BT4G、Torrent Kitty、Sukebei Nyaa、JavDB；不可达的源可关闭以缩短耗时。", fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { showAdd = true }) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("添加搜索源") }
+            Button(onClick = { showAdd = true }) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("添加自定义源") }
             OutlinedButton(onClick = {
                 scope.launch { exportText = vm.container.searchManager.exportSources(); showExport = true }
             }) { Text("导出配置") }
@@ -390,7 +540,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
         Spacer(Modifier.height(10.dp))
         if (sources.isEmpty()) {
             SectionCard(title = "暂无自定义搜索源") {
-                Text("内置三通道始终可用，自定义源可留空。你也可以添加自己信任的公开索引源，例如：\n• JSON API：{\"mode\":\"json\",\"urlTemplate\":\"https://example.org/api/search?q={keyword}&page={page}\",\"itemsPath\":\"data.list\",\"fields\":{\"title\":\"name\",\"link\":\"url\",\"magnet\":\"magnet\",\"size\":\"size\",\"seeds\":\"seeds\"}}\n• HTML 页面：{\"mode\":\"html\",\"urlTemplate\":\"https://example.org/search?q={keyword}&p={page}\"}\n• Torznab：{\"mode\":\"torznab\",\"urlTemplate\":\"https://example.org/api?t=search&q={keyword}&apikey=YOUR_KEY\"}", fontSize = 11.sp, lineHeight = 17.sp)
+                Text("内置通道可在上方按需启停，自定义源可留空。也可以添加你信任的公开索引源，例如：\n• JSON API：{\"mode\":\"json\",\"urlTemplate\":\"https://example.org/api/search?q={keyword}&page={page}\",\"itemsPath\":\"data.list\",\"fields\":{\"title\":\"name\",\"link\":\"url\",\"magnet\":\"magnet\",\"size\":\"size\",\"seeds\":\"seeds\"}}\n• HTML 页面：{\"mode\":\"html\",\"urlTemplate\":\"https://example.org/search?q={keyword}&p={page}\"}\n• Torznab：{\"mode\":\"torznab\",\"urlTemplate\":\"https://example.org/api?t=search&q={keyword}&apikey=YOUR_KEY\"}", fontSize = 11.sp, lineHeight = 17.sp)
             }
         } else {
             sources.forEach { s ->

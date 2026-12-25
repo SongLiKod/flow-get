@@ -24,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -94,7 +96,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -377,60 +381,70 @@ fun BrowserScreen(
 
     Box(Modifier.fillMaxSize().flowBackdrop()) {
         Column(Modifier.fillMaxSize()) {
-            // 顶栏：地址栏与标签
-            Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (currentTab.incognito) {
-                            Icon(Icons.Default.Lock, "无痕", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        IosSearchField(
-                            value = address,
-                            onValueChange = { address = it },
-                            placeholder = "搜索或输入网址",
-                            modifier = Modifier.weight(1f)
-                        )
+            // 顶栏：玻璃地址栏与标签
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .padding(top = 8.dp, bottom = 4.dp)
+                    .flowGlass(radius = 22.dp, alpha = 0.95f)
+                    .padding(horizontal = 8.dp, vertical = 7.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (currentTab.incognito) {
+                        Box(
+                            Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(FlowTokens.Violet.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) { Icon(Icons.Default.Lock, "无痕", tint = FlowTokens.Violet, modifier = Modifier.size(16.dp)) }
                         Spacer(Modifier.width(6.dp))
-                        FlowGlassIconButton(
-                            icon = Icons.Default.ArrowForward,
-                            contentDescription = "前往",
-                            onClick = { loadUrl(address) },
-                            size = 40.dp
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        FlowGlassIconButton(
-                            icon = Icons.Default.VideoLibrary,
-                            contentDescription = "标签页",
-                            onClick = { showTabs = true },
-                            size = 40.dp
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        FlowGlassIconButton(
-                            icon = Icons.Default.MoreVert,
-                            contentDescription = "菜单",
-                            onClick = { showMenu = true },
-                            size = 40.dp
-                        )
                     }
-                    if (progress in 1..99) {
-                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                            Box(Modifier.fillMaxWidth(progress / 100f).fillMaxSize().background(FlowTokens.primaryGradient))
-                        }
+                    IosSearchField(
+                        value = address,
+                        onValueChange = { address = it },
+                        placeholder = "搜索或输入网址",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape).background(FlowTokens.primaryGradient).clickable { loadUrl(address) },
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.ArrowForward, "前往", tint = Color.White, modifier = Modifier.size(19.dp)) }
+                    Spacer(Modifier.width(5.dp))
+                    FlowGlassIconButton(
+                        icon = Icons.Default.VideoLibrary,
+                        contentDescription = "标签页",
+                        onClick = { showTabs = true },
+                        size = 38.dp
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    FlowGlassIconButton(
+                        icon = Icons.Default.MoreVert,
+                        contentDescription = "菜单",
+                        onClick = { showMenu = true },
+                        size = 38.dp
+                    )
+                }
+                if (progress in 1..99) {
+                    Spacer(Modifier.height(6.dp))
+                    Box(Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                        Box(Modifier.fillMaxWidth(progress / 100f).fillMaxSize().background(FlowTokens.primaryGradient))
                     }
-                    // 嗅探媒体提示条
-                    val prompt = mediaPrompt
-                    if (prompt != null) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(FlowTokens.primaryGradient).padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("发现可下载媒体：${prompt.title.take(24)}（${kindLabel(prompt.kind)}）", fontSize = 11.sp, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { mediaPrompt = null; showMediaPanel = true }) { Text("查看下载", fontSize = 11.sp, color = Color.White) }
-                            IconButton(onClick = { mediaPrompt = null }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(14.dp)) }
-                        }
-                    }
+                }
+            }
+            // 嗅探媒体提示条
+            val prompt = mediaPrompt
+            if (prompt != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+                        .clip(RoundedCornerShape(18.dp)).background(FlowTokens.primaryGradient)
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("发现可下载媒体：${prompt.title.take(24)}（${kindLabel(prompt.kind)}）", fontSize = 11.sp, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { mediaPrompt = null; showMediaPanel = true }) { Text("查看", fontSize = 11.sp, color = Color.White) }
+                    IconButton(onClick = { mediaPrompt = null }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(14.dp)) }
+                }
             }
 
             // 内容区
@@ -560,51 +574,133 @@ fun BrowserScreen(
 
                 if (currentTab.url.isBlank()) {
                     // 导航主页
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FlowLogoBadge(size = 38.dp, shapeRadius = 12.dp)
-                            Spacer(Modifier.width(10.dp))
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            FlowTokens.Blue.copy(alpha = 0.20f),
+                                            FlowTokens.Cyan.copy(alpha = 0.09f),
+                                            MaterialTheme.colorScheme.surface
+                                        )
+                                    )
+                                )
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                                .padding(16.dp)
+                        ) {
                             Column {
-                                Text("汇流浏览器", fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
-                                Text("搜索、浏览与媒体嗅探", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        InfoBanner("无痕标签不写历史 · 默认拦截常见追踪域名 · 登录 Cookie 自动带入下载任务")
-                        Spacer(Modifier.height(14.dp))
-                        Text("常用导航", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DEFAULT_NAV.chunked(2).forEach { pair ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    pair.forEach { nav ->
-                                        Surface(
-                                            modifier = Modifier.weight(1f).clickable { loadUrl(nav.url) },
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                                        ) {
-                                            Text(nav.title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FlowLogoBadge(size = 42.dp, shapeRadius = 14.dp)
+                                    Spacer(Modifier.width(11.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("汇流浏览器", fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
+                                        Text("搜索 · 浏览 · 媒体嗅探", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (currentTab.incognito) TagBadge("无痕", FlowTokens.Violet)
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    BrowserQuickTile(
+                                        title = "嗅探",
+                                        count = candidates.size + blobs.size,
+                                        icon = Icons.Default.VideoLibrary,
+                                        accent = FlowTokens.Cyan,
+                                        modifier = Modifier.weight(1f)
+                                    ) { showMediaPanel = true }
+                                    BrowserQuickTile(
+                                        title = "资源",
+                                        count = resources.size,
+                                        icon = Icons.Default.Download,
+                                        accent = FlowTokens.Blue,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        resources = emptyList()
+                                        webView?.evaluateJavascript(SnifferScripts.COLLECT_RESOURCES_JS) { result ->
+                                            val urls = parseJsStringArray(result)
+                                            resources = PageResourceScanner.fromUrls(urls, currentTabRef.url, resourceMimes)
+                                            showPageResources = true
                                         }
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    BrowserQuickTile(
+                                        title = "书签",
+                                        count = bookmarks.size,
+                                        icon = Icons.Default.Bookmark,
+                                        accent = FlowTokens.Amber,
+                                        modifier = Modifier.weight(1f)
+                                    ) { showBookmarks = true }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text("常用导航", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        val navAccents = listOf(FlowTokens.Blue, FlowTokens.Cyan, FlowTokens.Amber, FlowTokens.Violet, FlowTokens.Green, FlowTokens.Red, FlowTokens.BlueDark, FlowTokens.CyanDark)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DEFAULT_NAV.withIndex().chunked(2).forEach { row ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    row.forEach { entry ->
+                                        val nav = entry.value
+                                        val accent = navAccents[entry.index % navAccents.size]
+                                        val host = try { Uri.parse(nav.url).host.orEmpty().removePrefix("www.") } catch (_: Throwable) { "" }
+                                        Surface(
+                                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { loadUrl(nav.url) },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f))
+                                        ) {
+                                            Row(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.15f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) { Text(nav.title.take(1), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = accent) }
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(nav.title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (host.isNotBlank()) Text(host, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (row.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
                         Spacer(Modifier.height(16.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("我的书签", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { showBookmarks = true }) { Text("管理书签", fontSize = 12.sp) }
+                            TextButton(onClick = { showBookmarks = true }) { Text("管理", fontSize = 12.sp) }
                         }
-                        if (bookmarks.isEmpty()) Text("暂无书签，可打开网页后通过菜单添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        bookmarks.take(12).forEach { b ->
+                        if (bookmarks.isEmpty()) {
                             Surface(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable { loadUrl(b.url) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                             ) {
-                                Text("${if (b.isNav) "★ " else ""}${b.title.ifBlank { b.url }}", fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                                Text("暂无书签，打开网页后可从菜单添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp))
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                bookmarks.take(8).forEach { b ->
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { loadUrl(b.url) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.Bookmark, null, tint = if (b.isNav) FlowTokens.Amber else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(9.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(b.title.ifBlank { b.url }, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                val host = try { Uri.parse(b.url).host.orEmpty().removePrefix("www.") } catch (_: Throwable) { "" }
+                                                if (host.isNotBlank()) Text(host, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -612,62 +708,84 @@ fun BrowserScreen(
             }
 
             // 底部导航栏（浏览器内）悬浮玻璃胶囊
+            val navItems = listOf(
+                Triple(Icons.Default.ArrowBack, "后退", "back"),
+                Triple(Icons.Default.ArrowForward, "前进", "forward"),
+                Triple(Icons.Default.Refresh, "刷新", "refresh"),
+                Triple(Icons.Default.Home, "主页", "home"),
+                Triple(Icons.Default.Bookmark, "书签", "bookmarks"),
+                Triple(Icons.Default.Download, "资源", "resources")
+            )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).flowGlass(radius = 24.dp, alpha = 0.94f).padding(horizontal = 4.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    .flowGlass(radius = 26.dp, alpha = 0.95f)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf(
-                    Icons.Default.ArrowBack to "后退",
-                    Icons.Default.ArrowForward to "前进",
-                    Icons.Default.Refresh to "刷新",
-                    Icons.Default.Home to "主页",
-                    Icons.Default.Bookmark to "书签",
-                    Icons.Default.Download to "页面资源"
-                ).forEach { (icon, desc) ->
-                    IconButton(
-                        onClick = {
-                            when (desc) {
-                                "后退" -> webView?.goBack()
-                                "前进" -> webView?.goForward()
-                                "刷新" -> webView?.reload()
-                                "主页" -> {
-                                    val idx = tabs.indexOfFirst { it.id == currentTabRef.id }
-                                    if (idx >= 0) tabs[idx] = tabs[idx].copy(url = "", title = "新标签页")
-                                    address = ""; pageTitle = "新标签页"; safeWebLoad(webView, "about:blank"); sniffer.clear(); resources = emptyList()
-                                }
-                                "书签" -> showBookmarks = true
-                                "页面资源" -> {
-                                    resources = emptyList()
-                                    webView?.evaluateJavascript(SnifferScripts.COLLECT_RESOURCES_JS) { result ->
-                                        val urls = parseJsStringArray(result)
-                                        resources = PageResourceScanner.fromUrls(urls, currentTabRef.url, resourceMimes)
-                                        showPageResources = true
+                navItems.forEach { (icon, label, action) ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                when (action) {
+                                    "back" -> webView?.goBack()
+                                    "forward" -> webView?.goForward()
+                                    "refresh" -> webView?.reload()
+                                    "home" -> {
+                                        val idx = tabs.indexOfFirst { it.id == currentTabRef.id }
+                                        if (idx >= 0) tabs[idx] = tabs[idx].copy(url = "", title = "新标签页")
+                                        address = ""; pageTitle = "新标签页"; safeWebLoad(webView, "about:blank"); sniffer.clear(); resources = emptyList()
+                                    }
+                                    "bookmarks" -> showBookmarks = true
+                                    "resources" -> {
+                                        resources = emptyList()
+                                        webView?.evaluateJavascript(SnifferScripts.COLLECT_RESOURCES_JS) { result ->
+                                            val urls = parseJsStringArray(result)
+                                            resources = PageResourceScanner.fromUrls(urls, currentTabRef.url, resourceMimes)
+                                            showPageResources = true
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        modifier = Modifier.weight(1f).height(46.dp)
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(icon, desc, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                        Icon(icon, label, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.height(2.dp))
+                        Text(label, fontSize = 9.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 }
-                Box(Modifier.weight(1f).height(46.dp), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(FlowTokens.primaryGradient).clickable { showMediaPanel = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.VideoLibrary, "嗅探面板", tint = Color.White, modifier = Modifier.size(20.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showMediaPanel = true },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.size(32.dp).clip(RoundedCornerShape(11.dp)).background(FlowTokens.primaryGradient),
+                            contentAlignment = Alignment.Center
+                        ) { Icon(Icons.Default.VideoLibrary, "嗅探面板", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                        val count = candidates.size + blobs.size
+                        if (count > 0) {
+                            Text(
+                                if (count > 99) "99+" else "$count",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.align(Alignment.TopEnd)
+                                    .background(FlowTokens.Red, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
-                    val count = candidates.size + blobs.size
-                    if (count > 0) {
-                        Text(
-                            "$count",
-                            fontSize = 9.sp,
-                            color = Color.White,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp).background(FlowTokens.Red, RoundedCornerShape(8.dp)).padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
-                    }
+                    Spacer(Modifier.height(1.dp))
+                    Text("嗅探", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                 }
             }
         }
@@ -1036,6 +1154,36 @@ class BrowserJsBridge(private val onMedia: (String, String, String) -> Unit) {
     @JavascriptInterface
     fun onMedia(url: String, kind: String, mime: String) {
         try { onMedia(url, kind, mime) } catch (_: Throwable) { }
+    }
+}
+
+@Composable
+private fun BrowserQuickTile(
+    title: String,
+    count: Int,
+    icon: ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) { Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) }
+                Spacer(Modifier.weight(1f))
+                Text(if (count > 99) "99+" else "$count", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
     }
 }
 
