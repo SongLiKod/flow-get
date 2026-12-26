@@ -6,7 +6,7 @@
 |---|---|---|---|---|---|
 | 抖音 | douyin | 1.2 | douyin.com / iesdouyin.com | 分享文案提取 URL → 短链跟随 → 页面 og/JSON 内嵌 play_addr/url_list 提取 | 浏览器嗅探 / 录制兜底 |
 | 快手 | kuaishou | 1.1 | kuaishou.com / chenzhongtech.com / gifshow.com | 同上通用提取（video_url/playUrl/url_list） | 浏览器嗅探 / 录制兜底 |
-| 微信视频号 | wechat_channels | 1.0 | channels.weixin.qq.com / finder.video.qq.com | 公开页面通用提取；封闭生态通常需回退 | 仅录制兜底（公开可访问范围内） |
+| 微信视频号 | wechat_channels | 1.1 | weixin.qq.com / channels.weixin.qq.com / finder.video.qq.com | 从 `/sph/<短码>` 提取短码 → 公开预览接口获取文案/作者/封面；视频直链需用户自行在内置浏览器登录元宝网页端，继承 Cookie 后用元宝解析接口换临时凭据再取 H.264/H.265 直链 | 浏览器嗅探 / 录制兜底；未登录时展示元数据并提示登录元宝 |
 | 小红书 | xiaohongshu | 1.0 | xiaohongshu.com / xhslink.com | 短链跟随 + 通用媒体地址提取 | 浏览器嗅探 / 录制兜底 |
 | 哔哩哔哩 | bilibili | 1.0 | bilibili.com / b23.tv | 短链跟随 + 页面视频地址提取 | 浏览器嗅探 / 录制兜底 |
 | 豆包 | doubao | 1.0 | doubao.com | 分享页为 SPA 壳页面，从 `share_id` + `video_id(vid)` 调用 `/creativity/share/get_video_share_info` 获取主/备视频直链与封面 | 浏览器嗅探 / 录制兜底 |

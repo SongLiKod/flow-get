@@ -4,6 +4,7 @@ import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.sniffer.DoubaoAdapter
 import com.flowget.app.core.sniffer.GenericPageAdapter
 import com.flowget.app.core.sniffer.ShortVideoParser
+import com.flowget.app.core.sniffer.WechatChannelsAdapter
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +20,18 @@ class ShortVideoParserTest {
         assertTrue(parser.isShortVideoShare(shareText))
         assertTrue(parser.isShortVideoShare("https://v.douyin.com/hepseJdEc84/"))
         assertFalse(parser.isShortVideoShare("https://example.com/video.mp4"))
+    }
+
+    @Test fun wechatChannelsLink_isDetectedAndExtractsShortId() {
+        val parser = ShortVideoParser()
+        val shortUrl = "https://weixin.qq.com/sph/AOYNxGVzXA"
+        assertTrue(parser.isShortVideoShare(shortUrl))
+        val adapter = AdapterRegistry.adapterFor(parser.extractHost(shortUrl))
+        assertTrue(adapter is WechatChannelsAdapter)
+        assertTrue(adapter!!.selfFetching)
+        assertEquals("AOYNxGVzXA", WechatChannelsAdapter.extractShortId(shortUrl))
+        assertEquals("AOYNxGVzXA", WechatChannelsAdapter.extractShortId("https://channels.weixin.qq.com/finder-preview/pages/sph?id=AOYNxGVzXA"))
+        assertEquals(null, WechatChannelsAdapter.extractShortId("https://weixin.qq.com/"))
     }
 
     @Test fun doubaoShareLink_isDetectedAndExtractsShareParams() {

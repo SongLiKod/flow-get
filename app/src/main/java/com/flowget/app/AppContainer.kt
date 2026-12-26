@@ -29,7 +29,9 @@ import com.flowget.app.core.player.PlaybackHistory
 import com.flowget.app.core.search.ImageSearchEngine
 import com.flowget.app.core.search.SearchAggregator
 import com.flowget.app.core.search.SearchSourceManager
+import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.sniffer.ShortVideoParser
+import com.flowget.app.core.sniffer.WechatChannelsAdapter
 import com.flowget.app.core.task.Diagnostics
 import com.flowget.app.core.task.DownloadNotifier
 import com.flowget.app.core.task.UsageStats
@@ -70,7 +72,16 @@ class AppContainer(private val context: Context) {
     val netdiskService = NetdiskService(netdiskAuthStore, apiConfigRepo)
     val imageSearchEngine = ImageSearchEngine(db, settingsRepo, apiConfigRepo)
     val castController = CastController()
-    val shortVideoParser = ShortVideoParser(apiConfigRepo)
+    val shortVideoParser = ShortVideoParser(apiConfigRepo).also {
+        // 视频号直链解析复用内置浏览器里用户自己的元宝网页登录态，不绕过登录
+        AdapterRegistry.addOrReplace(WechatChannelsAdapter {
+            try {
+                android.webkit.CookieManager.getInstance().getCookie("https://yuanbao.tencent.com")
+            } catch (_: Throwable) {
+                null
+            }
+        })
+    }
     val notifier = DownloadNotifier(context)
     val pendingAddLink = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pendingBrowserText = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)

@@ -26,7 +26,8 @@ data class ShortVideoResult(
     val qualities: List<MediaQuality>,
     val audioUrls: List<String> = emptyList(),
     val images: List<String> = emptyList(),
-    val watermarkFree: Boolean = false
+    val watermarkFree: Boolean = false,
+    val notice: String = ""
 )
 
 interface ShortVideoAdapter {
@@ -217,7 +218,7 @@ object AdapterRegistry {
     private val adapters: MutableList<ShortVideoAdapter> = mutableListOf(
         GenericPageAdapter("douyin", "抖音", "1.2", listOf("douyin.com", "iesdouyin.com")),
         GenericPageAdapter("kuaishou", "快手", "1.1", listOf("kuaishou.com", "chenzhongtech.com", "gifshow.com")),
-        GenericPageAdapter("wechat_channels", "微信视频号", "1.0", listOf("channels.weixin.qq.com", "finder.video.qq.com", "weixin.qq.com")),
+        WechatChannelsAdapter(),
         GenericPageAdapter("xiaohongshu", "小红书", "1.0", listOf("xiaohongshu.com", "xhslink.com")),
         GenericPageAdapter("bilibili", "哔哩哔哩", "1.0", listOf("bilibili.com", "b23.tv")),
         DoubaoAdapter(),

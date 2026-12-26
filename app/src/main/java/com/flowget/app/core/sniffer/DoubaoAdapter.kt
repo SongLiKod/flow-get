@@ -7,8 +7,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.net.URI
-import java.net.URLDecoder
 
 /**
  * 豆包视频分享页是前端渲染的 SPA，直接抓取链接只会得到不含视频地址的壳页面；
@@ -43,24 +41,7 @@ class DoubaoAdapter : ShortVideoAdapter {
     companion object {
         const val API_URL = "https://www.doubao.com/creativity/share/get_video_share_info"
 
-        internal fun queryParam(url: String, name: String): String? {
-            val query = try {
-                URI(url).rawQuery
-            } catch (_: Throwable) {
-                null
-            } ?: url.substringAfter('?', "").substringBefore('#').takeIf { it.isNotBlank() } ?: return null
-            return query.split('&').firstNotNullOfOrNull { pair ->
-                val key = pair.substringBefore('=')
-                if (key != name) return@firstNotNullOfOrNull null
-                val value = pair.substringAfter('=', "")
-                if (value.isBlank()) return@firstNotNullOfOrNull null
-                try {
-                    URLDecoder.decode(value, "UTF-8")
-                } catch (_: Throwable) {
-                    value
-                }
-            }
-        }
+        internal fun queryParam(url: String, name: String): String? = UrlQuery.param(url, name)
 
         internal fun parseResponse(url: String, body: String): ShortVideoResult? {
             val root = try {

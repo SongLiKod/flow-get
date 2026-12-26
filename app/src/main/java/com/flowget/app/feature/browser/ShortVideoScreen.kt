@@ -131,6 +131,10 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
                             if (r.author.isNotBlank()) Text("作者：${r.author}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
                             if (r.watermarkFree) Text("已优先提供无水印/原画质候选", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            if (r.notice.isNotBlank()) Text(r.notice, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                            if (r.notice.contains("yuanbao.tencent.com")) {
+                                OutlinedButton(onClick = { onOpenBrowser("https://yuanbao.tencent.com/") }) { Text("去浏览器登录元宝", fontSize = 12.sp) }
+                            }
                             if (r.images.isNotEmpty()) Text("图文作品 · ${r.images.size} 张图片", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                             Text(r.sourcePageUrl.take(70), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
