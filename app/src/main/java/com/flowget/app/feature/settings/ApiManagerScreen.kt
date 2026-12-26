@@ -106,7 +106,7 @@ fun ApiManagerScreen(vm: MainViewModel, onBack: () -> Unit) {
         }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp)) {
-            InfoBanner("视频解析、网盘解析、字幕、以图搜源与搜索目录 API 均可增删改；修改后立即生效，无需改代码。")
+            InfoBanner("视频解析（含豆包/视频号细分接口）、网盘解析、字幕、以图搜源与搜索目录 API 均可编辑地址/请求头/请求体；修改后立即生效，无需改代码。")
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SelectChip("全部", selectedCategory == null) { selectedCategory = null }

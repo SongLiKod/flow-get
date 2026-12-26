@@ -264,8 +264,9 @@ class ShortVideoParser(private val apiRepo: ApiConfigRepository? = null) {
             var lastApiError: String? = null
             val allApis = apiRepo?.listAll().orEmpty()
             val host = extractHost(rawUrl)
+            // 内置细分适配器（豆包/视频号等）自行按 API 管理配置发起请求，这里只走用户自定义的外部视频解析 API
             val videoApis = allApis.filter {
-                it.category == ApiCategories.VIDEO && it.id != "builtin_video_page" && it.enabled && it.method != "PAGE" &&
+                it.category == ApiCategories.VIDEO && !it.id.startsWith("builtin_") && it.enabled && it.method != "PAGE" &&
                     (apiRepo?.matchesHost(it, host) == true)
             }.sortedWith(compareByDescending<ApiConfig> { it.domains.isNotBlank() }.thenBy { it.sortOrder }.thenBy { it.name })
             for (api in videoApis) {

@@ -30,6 +30,7 @@ import com.flowget.app.core.search.ImageSearchEngine
 import com.flowget.app.core.search.SearchAggregator
 import com.flowget.app.core.search.SearchSourceManager
 import com.flowget.app.core.sniffer.AdapterRegistry
+import com.flowget.app.core.sniffer.DoubaoAdapter
 import com.flowget.app.core.sniffer.ShortVideoParser
 import com.flowget.app.core.sniffer.WechatChannelsAdapter
 import com.flowget.app.core.task.Diagnostics
@@ -74,9 +75,17 @@ class AppContainer(private val context: Context) {
     val castController = CastController()
     val shortVideoParser = ShortVideoParser(apiConfigRepo).also {
         // 视频号直链解析复用内置浏览器里用户自己的元宝网页登录态，不绕过登录
-        AdapterRegistry.addOrReplace(WechatChannelsAdapter {
+        AdapterRegistry.addOrReplace(WechatChannelsAdapter(apiConfigRepo) {
             try {
                 android.webkit.CookieManager.getInstance().getCookie("https://yuanbao.tencent.com")
+            } catch (_: Throwable) {
+                null
+            }
+        })
+        // 豆包无水印原画质同样复用内置浏览器里用户自己的豆包登录态，不绕过登录
+        AdapterRegistry.addOrReplace(DoubaoAdapter(apiConfigRepo) {
+            try {
+                android.webkit.CookieManager.getInstance().getCookie("https://www.doubao.com")
             } catch (_: Throwable) {
                 null
             }

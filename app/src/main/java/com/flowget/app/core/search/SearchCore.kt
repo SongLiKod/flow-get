@@ -41,7 +41,7 @@ fun resolveSearchEndpoint(
     page: Int
 ): String {
     val key = provider.lowercase()
-    if (!endpoints.containsKey(key)) return fallback
+    if (!endpoints.containsKey(key)) return if (endpoints.isNotEmpty()) "" else fallback
     val template = endpoints[key].orEmpty()
     if (template.isBlank()) return ""
     val safePage = page.coerceAtLeast(1)
@@ -1017,10 +1017,22 @@ class SearchAggregator(
 ) {
     private suspend fun searchEndpoints(): Map<String, String> {
         val apis = try { apiConfigRepo?.listAll().orEmpty() } catch (_: Throwable) { emptyList() }
-        return apis.filter {
+        // 预置全部内置 provider 键，删除/停用某个 API 后对应通道直接停用，不会再回退代码里的硬编码地址
+        val keys = mutableSetOf(
+            "bing", "so", "baidu", "google", "duckduckgo", "bing_rss",
+            "bt_btdig", "bt_bt4g", "bt_torrentkitty", "bt_sukebei", "bt_nyaa",
+            "bt_javdb", "bt_apibay", "bt_torrentscsv"
+        )
+        apis.filter {
             it.method != "PAGE" && it.provider.isNotBlank() &&
                 (it.category == ApiCategories.ENGINE || it.category == ApiCategories.INDEX)
-        }.associate { it.provider.lowercase() to if (it.enabled) it.endpointTemplate else "" }
+        }.forEach { keys.add(it.provider.lowercase()) }
+        val map = keys.associateWith { "" }.toMutableMap()
+        apis.filter {
+            it.method != "PAGE" && it.provider.isNotBlank() &&
+                (it.category == ApiCategories.ENGINE || it.category == ApiCategories.INDEX)
+        }.forEach { map[it.provider.lowercase()] = if (it.enabled) it.endpointTemplate else "" }
+        return map
     }
     fun buildSource(entity: SearchSourceEntity): SearchSource {
         val type = try { SourceType.valueOf(entity.type) } catch (_: Throwable) { SourceType.WEB }

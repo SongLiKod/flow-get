@@ -62,20 +62,7 @@ data class ApiConfig(
 class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
     @Volatile private var cache: List<ApiConfig> = emptyList()
 
-    fun defaults(settings: AppSettings): List<ApiConfig> = listOf(
-        ApiConfig(
-            id = "builtin_video_page",
-            name = "内置短视频页面解析",
-            category = ApiCategories.VIDEO,
-            provider = "page",
-            domains = "douyin.com, iesdouyin.com, kuaishou.com, chenzhongtech.com, gifshow.com, xiaohongshu.com, xhslink.com, bilibili.com, b23.tv, channels.weixin.qq.com",
-            method = "GET",
-            endpointTemplate = "{url}",
-            enabled = true,
-            builtin = true,
-            description = "请求分享页并解析视频直链；默认 {url}（变量为分享链接），可改为代理/镜像地址；变量：{url} {url_raw} {share_url}",
-            sortOrder = 0
-        ),
+    fun defaults(settings: AppSettings): List<ApiConfig> = videoDefaults() + listOf(
         ApiConfig(
             id = "builtin_netdisk_page",
             name = "内置网盘页面解析",
@@ -336,7 +323,7 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
     /** 兼容旧版 PAGE 模式的内置页面解析：升级为可查看、可编辑的 GET {url} 配置。 */
     private fun migrateLegacy(list: List<ApiConfig>, settings: AppSettings): List<ApiConfig> {
         val defMap = defaults(settings).associateBy { it.id }
-        return list.map { api ->
+        val migrated = list.map { api ->
             if ((api.id == "builtin_video_page" || api.id == "builtin_netdisk_page") &&
                 (api.method == "PAGE" || api.endpointTemplate.isBlank())
             ) {
@@ -350,6 +337,15 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
                 )
             } else api
         }
+        // 老版本升级：补齐新增的豆包/视频号细分 API 条目，避免设置里没有新条目可编辑
+        val hasNewVideoApis = migrated.any {
+            it.id == "builtin_doubao_share" || it.id == "builtin_wechat_parse_api"
+        }
+        if (hasNewVideoApis) return migrated
+        val additions = defMap.values.filter {
+            it.id.startsWith("builtin_doubao_") || it.id.startsWith("builtin_wechat_")
+        }
+        return migrated + additions
     }
 
     fun encode(list: List<ApiConfig>): String {
@@ -534,6 +530,147 @@ class ApiConfigRepository(private val settingsRepo: SettingsRepository) {
         val h = host.lowercase()
         return domains.any { d -> h == d || h.endsWith(".$d") || h.contains(d) }
     }
+
+    companion object {
+        /** 视频解析类内置 API；所有地址、请求头、请求体均可由 API 管理编辑。 */
+        fun videoDefaults(): List<ApiConfig> = listOf(
+            ApiConfig(
+                id = "builtin_video_page",
+                name = "内置短视频页面解析",
+                category = ApiCategories.VIDEO,
+                provider = "page",
+                domains = "douyin.com, iesdouyin.com, kuaishou.com, chenzhongtech.com, gifshow.com, xiaohongshu.com, xhslink.com, bilibili.com, b23.tv, channels.weixin.qq.com, weixin.qq.com, doubao.com",
+                method = "GET",
+                endpointTemplate = "{url}",
+                enabled = true,
+                builtin = true,
+                description = "请求分享页并解析视频直链；默认 {url}（变量为分享链接），可改为代理/镜像地址；变量：{url} {url_raw} {share_url}",
+                sortOrder = 0
+            ),
+            ApiConfig(
+                id = "builtin_doubao_share",
+                name = "豆包视频分享信息",
+                category = ApiCategories.VIDEO,
+                provider = "doubao_share",
+                domains = "doubao.com",
+                method = "POST",
+                endpointTemplate = "https://www.doubao.com/creativity/share/get_video_share_info",
+                headersJson = """{"Origin":"https://www.doubao.com","Referer":"{url_raw}","Content-Type":"application/json; charset=utf-8"}""",
+                bodyTemplate = """{"share_id":"{share_id}","vid":"{vid}","creation_id":""}""",
+                enabled = true,
+                builtin = true,
+                description = "豆包视频分享信息接口；变量：{url} {url_raw} {share_id} {vid}",
+                sortOrder = 1
+            ),
+            ApiConfig(
+                id = "builtin_doubao_video_model",
+                name = "豆包无水印视频模型",
+                category = ApiCategories.VIDEO,
+                provider = "doubao_video_model",
+                domains = "doubao.com",
+                method = "POST",
+                endpointTemplate = "https://www.doubao.com/alice/resource/get_video_model",
+                headersJson = """{"Origin":"https://www.doubao.com","Referer":"{url_raw}","Content-Type":"application/json; charset=utf-8"}""",
+                bodyTemplate = """{"params":[{"uri":"{vid}"}]}""",
+                enabled = true,
+                builtin = true,
+                description = "需浏览器登录豆包后使用；返回 fallback_api 再解密无水印直链；变量：{url} {url_raw} {vid}",
+                sortOrder = 2
+            ),
+            ApiConfig(
+                id = "builtin_doubao_play_info",
+                name = "豆包无水印媒体信息",
+                category = ApiCategories.VIDEO,
+                provider = "doubao_play_info",
+                domains = "doubao.com",
+                method = "POST",
+                endpointTemplate = "https://www.doubao.com/samantha/media/get_play_info?version_code=20800&language=zh-CN&device_platform=web&aid=497858&real_aid=497858&pkg_type=release_version&samantha_web=1&use-olympus-account=1",
+                headersJson = """{"Origin":"https://www.doubao.com","Referer":"{url_raw}","Content-Type":"application/json; charset=utf-8"}""",
+                bodyTemplate = """{"key":"{vid}"}""",
+                enabled = true,
+                builtin = true,
+                description = "需浏览器登录豆包后使用；变量：{url} {url_raw} {vid}",
+                sortOrder = 3
+            ),
+            ApiConfig(
+                id = "builtin_doubao_no_watermark",
+                name = "豆包无水印资源兜底",
+                category = ApiCategories.VIDEO,
+                provider = "doubao_no_watermark",
+                domains = "doubao.com",
+                method = "POST",
+                endpointTemplate = "https://www.doubao.com/creativity/resource/get_without_watermark",
+                headersJson = """{"Origin":"https://www.doubao.com","Referer":"{url_raw}","Content-Type":"application/json; charset=utf-8"}""",
+                bodyTemplate = """{"uris":["{uri}"],"uri":"{uri}","vid":"{vid}","uri_format_map":{"{uri}":"mp4"}}""",
+                enabled = true,
+                builtin = true,
+                description = "需浏览器登录豆包后使用；变量：{url} {url_raw} {vid} {uri}",
+                sortOrder = 4
+            ),
+            ApiConfig(
+                id = "builtin_wechat_parse_api",
+                name = "视频号第三方解析 API",
+                category = ApiCategories.VIDEO,
+                provider = "wechat_parse",
+                domains = "weixin.qq.com, channels.weixin.qq.com",
+                method = "POST",
+                endpointTemplate = "https://sph.litao.workers.dev/api/fetch_video_profile",
+                headersJson = """{"Content-Type":"application/json; charset=utf-8","Accept":"application/json, text/plain, */*"}""",
+                bodyTemplate = """{"url":"{url_raw}"}""",
+                enabled = true,
+                builtin = true,
+                description = "直接返回视频号直链的第三方解析接口，可替换为任意可用服务；变量：{url} {url_raw} {short_id}；兼容 feedInfo.h264VideoInfo/h265VideoInfo/videoUrl 与 video_url/play_url 等字段",
+                sortOrder = 1
+            ),
+            ApiConfig(
+                id = "builtin_wechat_preview_api",
+                name = "视频号公开预览接口",
+                category = ApiCategories.VIDEO,
+                provider = "wechat_preview",
+                domains = "weixin.qq.com, channels.weixin.qq.com",
+                method = "POST",
+                endpointTemplate = "https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info",
+                headersJson = """{"Origin":"https://channels.weixin.qq.com","Referer":"{referer_raw}","Content-Type":"application/json; charset=utf-8","Accept":"application/json, text/plain, */*"}""",
+                bodyTemplate = """{"baseReq":{"generalToken":"{token}"},"shortUri":"{short_id}"}""",
+                enabled = true,
+                builtin = true,
+                description = "视频号公开预览/Feed 接口；变量：{url} {url_raw} {short_id} {token} {export_id} {referer_raw}",
+                sortOrder = 2
+            ),
+            ApiConfig(
+                id = "builtin_wechat_feed_api",
+                name = "视频号凭证 Feed 接口",
+                category = ApiCategories.VIDEO,
+                provider = "wechat_feed",
+                domains = "weixin.qq.com, channels.weixin.qq.com",
+                method = "POST",
+                endpointTemplate = "https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info",
+                headersJson = """{"Origin":"https://channels.weixin.qq.com","Referer":"{referer_raw}","Content-Type":"application/json; charset=utf-8","Accept":"application/json, text/plain, */*"}""",
+                bodyTemplate = """{"baseReq":{"generalToken":"{token}"},"exportId":"{export_id}"}""",
+                enabled = true,
+                builtin = true,
+                description = "携带元宝临时凭证请求视频号 Feed；变量：{url} {url_raw} {short_id} {token} {export_id} {referer_raw}",
+                sortOrder = 3
+            ),
+            ApiConfig(
+                id = "builtin_wechat_yuanbao",
+                name = "视频号元宝解析接口",
+                category = ApiCategories.VIDEO,
+                provider = "wechat_yuanbao",
+                domains = "weixin.qq.com, channels.weixin.qq.com",
+                method = "POST",
+                endpointTemplate = "https://yuanbao.tencent.com/api/weixin/get_parse_result",
+                headersJson = """{"Origin":"https://yuanbao.tencent.com","Referer":"https://yuanbao.tencent.com/chat","Accept":"application/json, text/plain, */*","Content-Type":"application/json; charset=utf-8","X-Requested-With":"XMLHttpRequest","X-Source":"web","X-Platform":"mac","X-Language":"zh-CN"}""",
+                bodyTemplate = """{"type":"video_channel_url","url":"{url_raw}","scene":1}""",
+                enabled = true,
+                builtin = true,
+                description = "需内置浏览器登录元宝后使用（自动附带 Cookie）；变量：{url} {url_raw} {short_id}",
+                sortOrder = 4
+            )
+        )
+
+        fun videoDefault(id: String): ApiConfig? = videoDefaults().firstOrNull { it.id == id }
+    }
 }
 
 data class ApiHttpResponse(val code: Int, val body: String)
@@ -553,31 +690,39 @@ object ApiHttp {
         return out
     }
 
-    suspend fun execute(api: ApiConfig, vars: Map<String, String>): ApiHttpResponse = withContext(Dispatchers.IO) {
+    suspend fun execute(
+        api: ApiConfig,
+        vars: Map<String, String>,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): ApiHttpResponse = withContext(Dispatchers.IO) {
         val url = render(api.endpointTemplate, vars)
         val customHeaders = HeadersJson.parseObject(api.headersJson)
         val method = api.method.uppercase()
         val builder = Request.Builder().url(url)
-        val contentType = customHeaders?.optString("Content-Type")?.takeIf { it.isNotBlank() } ?: "application/json; charset=utf-8"
+        val renderedHeaders = mutableMapOf<String, String>()
+        customHeaders?.keys()?.forEach { key ->
+            val value = customHeaders.optString(key)
+            if (key.isNotBlank() && value.isNotBlank()) renderedHeaders[key] = render(value, vars)
+        }
+        val contentType = renderedHeaders.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value
+            ?.takeIf { it.isNotBlank() } ?: "application/json; charset=utf-8"
         if (method == "POST") {
             val bodyText = render(api.bodyTemplate, vars)
             builder.post(bodyText.toRequestBody(contentType.toMediaType()))
         } else {
             builder.get()
         }
-        if (customHeaders == null || customHeaders.optString("User-Agent").isBlank()) {
+        if (renderedHeaders.keys.none { it.equals("User-Agent", true) }) {
             builder.header("User-Agent", HttpClientFactory.currentUserAgent())
         }
-        if (customHeaders == null || customHeaders.optString("Accept").isBlank()) {
+        if (renderedHeaders.keys.none { it.equals("Accept", true) }) {
             builder.header("Accept", "application/json,text/html,*/*")
         }
-        if (customHeaders == null || customHeaders.optString("Accept-Encoding").isBlank()) {
+        if (renderedHeaders.keys.none { it.equals("Accept-Encoding", true) }) {
             builder.header("Accept-Encoding", "identity")
         }
-        customHeaders?.keys()?.forEach { key ->
-            val value = customHeaders.optString(key)
-            if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
-        }
+        renderedHeaders.forEach { (key, value) -> builder.header(key, value) }
+        extraHeaders.forEach { (key, value) -> if (value.isNotBlank()) builder.header(key, value) }
         client.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty().take(2_000_000)
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")

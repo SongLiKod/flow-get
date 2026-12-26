@@ -10,8 +10,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -116,7 +118,6 @@ import com.flowget.app.core.download.DownloadRequest
 import com.flowget.app.core.download.TaskType
 import com.flowget.app.core.media.ScreenRecordService
 import com.flowget.app.core.netdisk.NetdiskRecognizer
-import com.flowget.app.core.network.HttpClientFactory
 import com.flowget.app.core.sniffer.AigcAsset
 import com.flowget.app.core.sniffer.AigcExtractor
 import com.flowget.app.core.sniffer.MediaCandidate
@@ -463,12 +464,18 @@ fun BrowserScreen(
                             this.settings.allowFileAccess = false
                             this.settings.allowContentAccess = false
                             this.settings.loadsImagesAutomatically = true
-                            this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            this.settings.useWideViewPort = true
+                            this.settings.loadWithOverviewMode = true
+                            this.settings.setSupportMultipleWindows(true)
+                            this.settings.javaScriptCanOpenWindowsAutomatically = true
+                            this.settings.setSupportZoom(true)
+                            this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            this.settings.cacheMode = WebSettings.LOAD_DEFAULT
                             this.settings.builtInZoomControls = true
                             this.settings.displayZoomControls = false
-                            this.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA
+                            this.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
                             CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             addJavascriptInterface(BrowserJsBridge { u, k, m ->
                                 Handler(Looper.getMainLooper()).post { onMediaHint.value(u, k, m) }
                             }, "FlowgetBridge")
@@ -559,6 +566,57 @@ fun BrowserScreen(
                                     if (idx >= 0 && !title.isNullOrBlank()) tabs[idx] = tabs[idx].copy(title = title)
                                     pageTitle = title ?: pageTitle
                                 }
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?
+                                ): Boolean {
+                                    val mainView = view ?: return false
+                                    val popup = WebView(mainView.context)
+                                    popup.webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                                            val target = request?.url?.toString() ?: return true
+                                            if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                                                safeWebLoad(mainView, target)
+                                            }
+                                            return true
+                                        }
+
+                                        override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                                            if (!url.isNullOrBlank() && url != "about:blank") {
+                                                if (url.startsWith("http://", true) || url.startsWith("https://", true)) safeWebLoad(mainView, url)
+                                                v?.stopLoading()
+                                            }
+                                        }
+                                    }
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                    transport.webView = popup
+                                    resultMsg.sendToTarget()
+                                    return true
+                                }
+
+                                override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                    if (view == null || result == null) return false
+                                    android.app.AlertDialog.Builder(view.context)
+                                        .setMessage(message.orEmpty())
+                                        .setPositiveButton("确定") { _, _ -> result.confirm() }
+                                        .setOnCancelListener { result.confirm() }
+                                        .show()
+                                    return true
+                                }
+
+                                override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                    if (view == null || result == null) return false
+                                    android.app.AlertDialog.Builder(view.context)
+                                        .setMessage(message.orEmpty())
+                                        .setPositiveButton("确定") { _, _ -> result.confirm() }
+                                        .setNegativeButton("取消") { _, _ -> result.cancel() }
+                                        .setOnCancelListener { result.cancel() }
+                                        .show()
+                                    return true
+                                }
                             }
                             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                                 downloadHandler.value(WebDownload(url, mimetype.orEmpty(), contentDisposition, userAgent, contentLength, currentTabRef.url))
@@ -572,7 +630,7 @@ fun BrowserScreen(
                     },
                     update = { wv ->
                         wv.setBackgroundColor(webBackgroundArgb)
-                        wv.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA
+                        wv.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
                     }
                 )
 
@@ -926,7 +984,7 @@ fun BrowserScreen(
                         headers = candidate.headers + mapOfNotNull(
                             "Referer" to (candidate.pageUrl.ifBlank { page }).takeIf { it.isNotBlank() },
                             "Cookie" to CookieManager.getInstance().getCookie(candidate.url),
-                            "User-Agent" to (currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA)
+                            "User-Agent" to (currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA)
                         )
                     )
                     resolvedMedia = resolver.resolve(enriched)
@@ -1378,7 +1436,7 @@ private fun MediaPickerDialog(vm: MainViewModel, media: ResolvedMedia, pageUrl: 
                     val sourceUrl = media.sourceUrl
                     val headers = mapOfNotNull(
                         "Referer" to pageUrl.takeIf { it.isNotBlank() },
-                        "User-Agent" to (vm.settings.value.browserUserAgent.takeIf { it.isNotBlank() } ?: HttpClientFactory.DEFAULT_UA)
+                        "User-Agent" to (vm.settings.value.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA)
                     )
                     val cookie = CookieManager.getInstance().getCookie(sourceUrl)
                     val baseName = media.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(70).ifBlank { "media_${System.currentTimeMillis()}" }
@@ -1489,6 +1547,9 @@ private fun PageResourcesDialog(vm: MainViewModel, resources: List<PageResource>
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }
+
+private const val DEFAULT_BROWSER_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
 private fun normalizeUrl(input: String, searchEngine: String): String {
     val t = input.trim()

@@ -2,6 +2,7 @@ package com.flowget.app
 
 import com.flowget.app.core.sniffer.AdapterRegistry
 import com.flowget.app.core.sniffer.DoubaoAdapter
+import com.flowget.app.core.sniffer.DoubaoNoWatermark
 import com.flowget.app.core.sniffer.GenericPageAdapter
 import com.flowget.app.core.sniffer.ShortVideoParser
 import com.flowget.app.core.sniffer.WechatChannelsAdapter
@@ -45,6 +46,32 @@ class ShortVideoParserTest {
         assertEquals("v0d69cg10004dcn66lta0nc5mnl671eg", DoubaoAdapter.queryParam(url, "video_id"))
         assertEquals("v1", DoubaoAdapter.queryParam("https://www.doubao.com/video-sharing?vid=v1", "vid"))
         assertEquals(null, DoubaoAdapter.queryParam(url, "missing"))
+    }
+
+    @Test fun videoApiDefaults_coverDoubaoAndWechatAndAreEditableEntries() {
+        val defaults = com.flowget.app.core.api.ApiConfigRepository.videoDefaults()
+        val ids = defaults.map { it.id }.toSet()
+        assertTrue(ids.containsAll(setOf(
+            "builtin_doubao_share", "builtin_doubao_video_model", "builtin_doubao_play_info",
+            "builtin_doubao_no_watermark", "builtin_wechat_parse_api", "builtin_wechat_preview_api",
+            "builtin_wechat_feed_api", "builtin_wechat_yuanbao"
+        )))
+        assertEquals(defaults.size, ids.size)
+        assertTrue(defaults.all { it.builtin && it.enabled })
+        assertTrue(defaults.filter { it.id.startsWith("builtin_doubao_") || it.id.startsWith("builtin_wechat_") }
+            .all { it.endpointTemplate.startsWith("http") && it.bodyTemplate.isNotBlank() })
+    }
+
+    @Test fun doubaoNoWatermarkApiUrl_stripsForceParamsAndKeepsKeySeed() {
+        val clean = DoubaoNoWatermark.buildCleanApiUrl(
+            "https://vas-lf-x.snssdk.com/video/api?key_seed=abc&force_fids=1&logo_type=2&x=1"
+        )
+        assertNotNull(clean)
+        assertTrue(clean!!.contains("key_seed=abc"))
+        assertTrue(clean.contains("codec_type=1"))
+        assertFalse(clean.contains("force_fids"))
+        assertFalse(clean.contains("logo_type"))
+        assertTrue(clean.contains("x=1"))
     }
 
     @Test fun douyinPage_unescapesJsonSlashesAndExtractsPlayUrl() = runBlocking {

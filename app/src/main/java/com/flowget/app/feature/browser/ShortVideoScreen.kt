@@ -135,6 +135,9 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
                             if (r.notice.contains("yuanbao.tencent.com")) {
                                 OutlinedButton(onClick = { onOpenBrowser("https://yuanbao.tencent.com/") }) { Text("去浏览器登录元宝", fontSize = 12.sp) }
                             }
+                            if (r.notice.contains("豆包")) {
+                                OutlinedButton(onClick = { onOpenBrowser("https://www.doubao.com/") }) { Text("去浏览器登录豆包", fontSize = 12.sp) }
+                            }
                             if (r.images.isNotEmpty()) Text("图文作品 · ${r.images.size} 张图片", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                             Text(r.sourcePageUrl.take(70), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
@@ -152,9 +155,11 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
                             Button(onClick = {
                                 val type = if (q.format == "m3u8" || q.url.contains(".m3u8", true)) TaskType.M3U8 else TaskType.HTTP
                                 val fileName = r.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60) + "." + q.format
-                                // 豆包视频 CDN 带豆包 Referer 会返回 403（鉴权失败），下载时不能带分享页 Referer
-                                val referer = r.sourcePageUrl.takeIf {
-                                    r.platform != "豆包" && !q.url.contains("365yg.com", true)
+                                // 豆包视频 CDN 带豆包 Referer 会返回 403；视频号 CDN 需要 channels 域名 Referer
+                                val referer = when {
+                                    r.platform == "豆包" || q.url.contains("365yg.com", true) -> null
+                                    r.platform == "微信视频号" -> "https://channels.weixin.qq.com/"
+                                    else -> r.sourcePageUrl
                                 }
                                 vm.enqueue(DownloadRequest(url = q.url, name = fileName, type = type, referer = referer, tags = "短视频")) { res ->
                                     if (res is FlowResult.Success) vm.toast("已加入下载队列")
