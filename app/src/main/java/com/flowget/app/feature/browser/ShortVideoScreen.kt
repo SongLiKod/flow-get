@@ -68,7 +68,7 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
         topBar = {
             FlowTopBar(
                 title = "短视频链接解析",
-                subtitle = "抖音 / 快手 / 小红书 / 哔哩哔哩 / 视频号（公开内容）",
+                subtitle = "抖音 / 快手 / 小红书 / 哔哩哔哩 / 视频号 / 豆包（公开内容）",
                 onBack = onBack
             )
         }

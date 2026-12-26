@@ -1,6 +1,6 @@
 # 短视频平台适配清单与回归用例
 
-版本：2026.12.24（与 `app/src/main/assets/adapters/short_video_adapters.json` 同步）
+版本：2026.12.26（与 `app/src/main/assets/adapters/short_video_adapters.json` 同步）
 
 | 平台 | 适配器 ID | 版本 | 匹配域名 | 解析策略 | 失效回退 |
 |---|---|---|---|---|---|
@@ -9,6 +9,7 @@
 | 微信视频号 | wechat_channels | 1.0 | channels.weixin.qq.com / finder.video.qq.com | 公开页面通用提取；封闭生态通常需回退 | 仅录制兜底（公开可访问范围内） |
 | 小红书 | xiaohongshu | 1.0 | xiaohongshu.com / xhslink.com | 短链跟随 + 通用媒体地址提取 | 浏览器嗅探 / 录制兜底 |
 | 哔哩哔哩 | bilibili | 1.0 | bilibili.com / b23.tv | 短链跟随 + 页面视频地址提取 | 浏览器嗅探 / 录制兜底 |
+| 豆包 | doubao | 1.0 | doubao.com | 分享页为 SPA 壳页面，从 `share_id` + `video_id(vid)` 调用 `/creativity/share/get_video_share_info` 获取主/备视频直链与封面 | 浏览器嗅探 / 录制兜底 |
 | 通用 | general | 1.0 | 任意 | og:video / video 标签 / 正则媒体地址 | 录制兜底 |
 
 回归用例（手动）：

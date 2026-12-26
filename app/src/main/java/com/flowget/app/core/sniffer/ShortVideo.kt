@@ -34,6 +34,8 @@ interface ShortVideoAdapter {
     val platform: String
     val version: String
     val domains: List<String>
+    /** 为 true 时适配器自行请求平台接口，解析流程不再抓取分享页 HTML。 */
+    val selfFetching: Boolean get() = false
     fun matches(host: String): Boolean
     suspend fun parse(url: String, html: String): ShortVideoResult?
 }
@@ -218,6 +220,7 @@ object AdapterRegistry {
         GenericPageAdapter("wechat_channels", "微信视频号", "1.0", listOf("channels.weixin.qq.com", "finder.video.qq.com", "weixin.qq.com")),
         GenericPageAdapter("xiaohongshu", "小红书", "1.0", listOf("xiaohongshu.com", "xhslink.com")),
         GenericPageAdapter("bilibili", "哔哩哔哩", "1.0", listOf("bilibili.com", "b23.tv")),
+        DoubaoAdapter(),
         GenericPageAdapter("general", "通用短视频", "1.0", emptyList())
     )
     fun list(): List<ShortVideoAdapter> = adapters.toList()
@@ -290,9 +293,21 @@ class ShortVideoParser(private val apiRepo: ApiConfigRepository? = null) {
             if (!pageParserEnabled) {
                 return@withContext FlowResult.Failure(ErrorCode.BRW_SHORTVIDEO, lastApiError ?: "未启用视频解析 API 或内置页面解析")
             }
+            val rawHost = extractHost(rawUrl)
+            val directAdapter = AdapterRegistry.list().firstOrNull {
+                it.id != "general" && it.selfFetching && it.matches(rawHost)
+            }
+            if (directAdapter != null) {
+                val result = directAdapter.parse(rawUrl, "")
+                if (result != null) return@withContext FlowResult.Success(result)
+                val apiHint = lastApiError?.let { "；外部 API：$it" } ?: ""
+                return@withContext FlowResult.Failure(
+                    ErrorCode.BRW_SHORTVIDEO,
+                    "${directAdapter.platform}分享页未返回可播放视频（适配器 v${directAdapter.version}），链接可能已失效$apiHint；可确认链接后重试或回退浏览器嗅探/录制兜底"
+                )
+            }
             val (finalUrl, html) = fetchPageWithConfig(apiRepo?.let { pageApi }, rawUrl)
             val finalHost = extractHost(finalUrl)
-            val rawHost = extractHost(rawUrl)
             val adapter = AdapterRegistry.list().firstOrNull {
                 it.id != "general" && (it.matches(finalHost) || it.matches(rawHost))
             } ?: AdapterRegistry.list().first()

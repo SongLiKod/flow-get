@@ -1,5 +1,7 @@
 package com.flowget.app
 
+import com.flowget.app.core.sniffer.AdapterRegistry
+import com.flowget.app.core.sniffer.DoubaoAdapter
 import com.flowget.app.core.sniffer.GenericPageAdapter
 import com.flowget.app.core.sniffer.ShortVideoParser
 import kotlinx.coroutines.runBlocking
@@ -17,6 +19,19 @@ class ShortVideoParserTest {
         assertTrue(parser.isShortVideoShare(shareText))
         assertTrue(parser.isShortVideoShare("https://v.douyin.com/hepseJdEc84/"))
         assertFalse(parser.isShortVideoShare("https://example.com/video.mp4"))
+    }
+
+    @Test fun doubaoShareLink_isDetectedAndExtractsShareParams() {
+        val parser = ShortVideoParser()
+        val url = "https://www.doubao.com/video-sharing?source_type=mobile&share_id=64983808304837634&video_id=v0d69cg10004dcn66lta0nc5mnl671eg"
+        assertTrue(parser.isShortVideoShare(url))
+        val adapter = AdapterRegistry.adapterFor(parser.extractHost(url))
+        assertTrue(adapter is DoubaoAdapter)
+        assertTrue(adapter!!.selfFetching)
+        assertEquals("64983808304837634", DoubaoAdapter.queryParam(url, "share_id"))
+        assertEquals("v0d69cg10004dcn66lta0nc5mnl671eg", DoubaoAdapter.queryParam(url, "video_id"))
+        assertEquals("v1", DoubaoAdapter.queryParam("https://www.doubao.com/video-sharing?vid=v1", "vid"))
+        assertEquals(null, DoubaoAdapter.queryParam(url, "missing"))
     }
 
     @Test fun douyinPage_unescapesJsonSlashesAndExtractsPlayUrl() = runBlocking {
