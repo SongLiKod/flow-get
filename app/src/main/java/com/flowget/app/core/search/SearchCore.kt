@@ -1259,8 +1259,10 @@ class SearchSourceManager(private val db: AppDatabase) {
     }
 
     suspend fun addHistory(keyword: String) {
-        if (keyword.isBlank()) return
-        db.searchDao().addHistory(SearchHistoryEntity(keyword = keyword.trim()))
+        val clean = keyword.trim()
+        if (clean.isBlank()) return
+        db.searchDao().deleteHistoryByKeyword(clean)
+        db.searchDao().addHistory(SearchHistoryEntity(keyword = clean))
     }
     suspend fun clearHistory() = db.searchDao().clearHistory()
     suspend fun addFavorite(name: String, type: String, value: String) {

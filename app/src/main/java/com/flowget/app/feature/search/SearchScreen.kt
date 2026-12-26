@@ -67,16 +67,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
 import com.flowget.app.core.common.FlowResult
 import com.flowget.app.core.common.Formatters
 import com.flowget.app.core.download.DownloadRequest
@@ -123,7 +128,25 @@ fun SearchScreen(
     onOpenNetdisk: (String) -> Unit,
     onOpenPlayerPath: (String, String) -> Unit
 ) {
-    var tab by remember { mutableStateOf(0) }
+    val session = vm.container.searchUiSession
+    LaunchedEffect(session) {
+        snapshotFlow {
+            session.subtab.intValue
+            session.query.value
+            session.response.value
+            session.error.value
+            session.typeFilter.value
+            session.fileType.value
+            session.sizePreset.value
+            session.timePreset.intValue
+            session.sortBy.value
+            session.showFilters.value
+            session.deepSearch.value
+            session.lastDeepSearch.value
+            Unit
+        }.collect { session.persist() }
+    }
+    var tab by session.subtab
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
@@ -142,14 +165,31 @@ fun SearchScreen(
                     SelectChip(label, tab == idx) { tab = idx }
                 }
             }
-            when (tab) {
-                0 -> AggregateSearchTab(vm, onOpenBrowser, onOpenNetdisk)
-                1 -> ImageSearchTab(vm, onOpenBrowser, onOpenNetdisk, onOpenPlayerPath)
-                2 -> SourceManagerTab(vm)
-                3 -> HistoryFavoritesTab(vm) { keyword -> tab = 0; vm.pendingSearchKeyword.value = keyword }
+            // 四个子页保持组合，切换时只改变可见性，避免搜索结果随切换丢失
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                SearchKeepAliveLayer(tab == 0) { AggregateSearchTab(vm, onOpenBrowser, onOpenNetdisk) }
+                SearchKeepAliveLayer(tab == 1) { ImageSearchTab(vm, onOpenBrowser, onOpenNetdisk, onOpenPlayerPath) }
+                SearchKeepAliveLayer(tab == 2) { SourceManagerTab(vm) }
+                SearchKeepAliveLayer(tab == 3) { HistoryFavoritesTab(vm) { keyword -> tab = 0; vm.pendingSearchKeyword.value = keyword } }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(0.5f)
+                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+                )
             }
         }
     }
+}
+
+@Composable
+private fun SearchKeepAliveLayer(visible: Boolean, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .zIndex(if (visible) 1f else 0f)
+            .then(if (visible) Modifier else Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { })
+    ) { content() }
 }
 
 @Composable
@@ -159,20 +199,22 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
     val sources by remember { vm.db.searchDao().observeSources() }.collectAsState(initial = emptyList())
     val history by remember { vm.db.searchDao().observeHistory() }.collectAsState(initial = emptyList())
     val pendingKeyword by vm.pendingSearchKeyword.collectAsState()
-    var query by remember { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
-    var response by remember { mutableStateOf<SearchResponse?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var typeFilter by remember { mutableStateOf<Set<ResultType>>(emptySet()) }
-    var fileType by remember { mutableStateOf("ALL") }
-    var sizePreset by remember { mutableStateOf("ANY") }
-    var timePreset by remember { mutableStateOf(0) }
-    var sortBy by remember { mutableStateOf("RELEVANCE") }
-    var showFilters by remember { mutableStateOf(false) }
-    var deepSearch by remember { mutableStateOf(true) }
-    var lastDeepSearch by remember { mutableStateOf(true) }
-    var btChecks by remember { mutableStateOf<Map<String, BtLinkStatus>>(emptyMap()) }
-    var validatingAllBt by remember { mutableStateOf(false) }
+    val session = vm.container.searchUiSession
+    var query by session.query
+    var searching by session.searching
+    var response by session.response
+    var error by session.error
+    var typeFilter by session.typeFilter
+    var fileType by session.fileType
+    var sizePreset by session.sizePreset
+    var timePreset by session.timePreset
+    var sortBy by session.sortBy
+    var showFilters by session.showFilters
+    var deepSearch by session.deepSearch
+    var lastDeepSearch by session.lastDeepSearch
+    var btChecks by session.btChecks
+    var validatingAllBt by session.validatingAllBt
+    var searchSeq by remember { mutableStateOf(0) }
 
     fun currentFilter(): SearchFilter = SearchFilter(
         fileTypes = if (fileType == "ALL") emptySet() else setOf(fileType),
@@ -182,17 +224,32 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
         sortBy = sortBy
     )
 
+    fun clearResults() {
+        searchSeq++
+        response = null
+        error = null
+        searching = false
+        btChecks = emptyMap()
+        validatingAllBt = false
+    }
+
     fun runSearch(keyword: String) {
         val q = keyword.trim()
         if (q.isBlank()) return
         query = q
         lastDeepSearch = deepSearch
+        val seq = ++searchSeq
         scope.launch {
             searching = true; error = null
             vm.container.searchManager.addHistory(q)
             // 聚合阶段不裁剪，保留完整结果；界面筛选/排序实时在本地应用，切换条件无需重新联网
-            try { response = vm.container.searchAggregator.search(q, 1, SearchFilter(), deep = deepSearch) } catch (t: Throwable) { error = t.message ?: "搜索失败" }
-            searching = false
+            try {
+                val res = vm.container.searchAggregator.search(q, 1, SearchFilter(), deep = deepSearch)
+                if (seq == searchSeq) response = res
+            } catch (t: Throwable) {
+                if (seq == searchSeq) error = t.message ?: "搜索失败"
+            }
+            if (seq == searchSeq) searching = false
         }
     }
 
@@ -236,7 +293,7 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
         if (!k.isNullOrBlank()) { vm.pendingSearchKeyword.value = null; runSearch(k) }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 104.dp)) {
         val userEnabled = sources.count { it.enabled }
         val disabledBuiltins = settings.disabledBuiltinSources
         val baseEnabled = BuiltinSourceCatalog.baseSources.count { it.id !in disabledBuiltins }
@@ -371,6 +428,9 @@ private fun AggregateSearchTab(vm: MainViewModel, onOpenBrowser: (String) -> Uni
                     TextButton(onClick = { validateBtBatch(btCandidates) }, enabled = !validatingAllBt) {
                         Text(if (validatingAllBt) "检测中…" else "检测 BT 链接", fontSize = 11.sp)
                     }
+                }
+                TextButton(onClick = { clearResults() }) {
+                    Text("清空结果", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (resp.errors.isNotEmpty()) {
@@ -702,7 +762,7 @@ private fun SourceManagerTab(vm: MainViewModel) {
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 104.dp)) {
         InfoBanner("搜索源可用性检测只判断源能否返回结果；单条 BT 链接是否有效请在搜索结果卡片里检测。")
         Spacer(Modifier.height(8.dp))
 
@@ -958,7 +1018,7 @@ private fun HistoryFavoritesTab(vm: MainViewModel, onKeyword: (String) -> Unit) 
     val scope = rememberCoroutineScope()
     val history by remember { vm.db.searchDao().observeHistory() }.collectAsState(initial = emptyList())
     val favorites by remember { vm.db.searchDao().observeFavorites() }.collectAsState(initial = emptyList())
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 104.dp)) {
         SectionCard(title = "搜索历史（可清空）") {
             if (history.isEmpty()) Text("暂无搜索历史", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             history.take(50).forEach { h ->
@@ -1028,7 +1088,7 @@ private fun ImageSearchTab(
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 104.dp)) {
         InfoBanner("以图搜源与片段溯源仅用于识别作品出处。默认只在本地提取感知特征并比对你的本地媒体库，不会上传图片/视频；仅当你开启「允许上传到检索服务」并配置服务地址后才会向该地址上传，且无后台静默上传。")
         Spacer(Modifier.height(8.dp))
         SectionCard(title = "检索来源与隐私设置") {

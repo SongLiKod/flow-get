@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
@@ -89,12 +90,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,6 +193,7 @@ private val DEFAULT_NAV = listOf(
 @Composable
 fun BrowserScreen(
     vm: MainViewModel,
+    isActive: Boolean = true,
     onOpenShortVideo: (String) -> Unit,
     onOpenNetdisk: (String) -> Unit
 ) {
@@ -206,9 +210,21 @@ fun BrowserScreen(
     val candidates by sniffer.candidates.collectAsState()
     val blobs by sniffer.blobs.collectAsState()
 
-    val tabs = remember { mutableStateListOf(BrowserTab(id = 1L, url = settings.browserCustomHome, incognito = settings.browserIncognito)) }
-    var nextTabId by remember { mutableStateOf(2L) }
-    var currentTabId by remember { mutableStateOf(1L) }
+    val session = vm.container.browserUiSession
+    remember(session) { session.ensureInitial(settings.browserCustomHome, settings.browserIncognito) }
+    LaunchedEffect(session) {
+        snapshotFlow {
+            Triple(
+                session.tabs.map { listOf(it.id, it.title, it.url, it.incognito) },
+                session.currentTabId.longValue,
+                session.nextTabId.longValue
+            )
+        }.collect { session.persist() }
+    }
+    val tabs = session.tabs
+    var nextTabId by session.nextTabId
+    var currentTabId by session.currentTabId
+    val webViews = remember { mutableMapOf<Long, WebView>() }
     val currentTab = tabs.firstOrNull { it.id == currentTabId } ?: tabs.first()
     var address by remember { mutableStateOf(currentTab.url) }
     var pageTitle by remember { mutableStateOf(currentTab.title) }
@@ -244,12 +260,36 @@ fun BrowserScreen(
     val currentRules by rememberUpdatedState(rules)
     val currentPageUrl by rememberUpdatedState(currentTab.url)
     val currentTabRef by rememberUpdatedState(currentTab)
+    val currentTabIdRef by rememberUpdatedState(currentTabId)
     // 供 WebView 后台线程（shouldInterceptRequest）安全读取，避免跨线程访问 WebView / Compose 状态
     val pageUrlRef = remember { AtomicReference("") }
     val blockTrackersRef = remember { AtomicBoolean(true) }
     SideEffect {
         pageUrlRef.set(currentTab.url)
         blockTrackersRef.set(settings.browserBlockTrackers)
+    }
+
+    fun tabIdOfView(view: WebView?): Long? {
+        if (view == null) return null
+        return webViews.entries.firstOrNull { it.value === view }?.key
+    }
+
+    fun updateTabPage(tabId: Long, url: String, title: String?) {
+        val isHome = url.isBlank() || url.equals("about:blank", true)
+        val normalized = if (isHome) "" else url
+        val idx = tabs.indexOfFirst { it.id == tabId }
+        if (idx >= 0) {
+            val t = tabs[idx]
+            tabs[idx] = t.copy(
+                title = if (isHome) "新标签页" else title?.takeIf { it.isNotBlank() } ?: t.title,
+                url = normalized
+            )
+        }
+        if (currentTabIdRef == tabId) {
+            address = normalized
+            if (isHome) pageTitle = "新标签页" else if (!title.isNullOrBlank()) pageTitle = title
+            pageUrlRef.set(normalized)
+        }
     }
 
     fun safeWebLoad(target: WebView?, url: String) {
@@ -276,6 +316,25 @@ fun BrowserScreen(
             // WebView will be created shortly; load after it exists
             Handler(Looper.getMainLooper()).postDelayed({ safeWebLoad(webView, url) }, 180)
         }
+    }
+
+    fun goHome() {
+        val tab = currentTabRef
+        val idx = tabs.indexOfFirst { it.id == tab.id }
+        if (idx >= 0) tabs[idx] = tabs[idx].copy(url = "", title = "新标签页")
+        address = ""
+        pageTitle = "新标签页"
+        pageUrlRef.set("")
+        progress = 0
+        sniffer.clear()
+        resources = emptyList()
+        mediaPrompt = null
+        lastSniffCount = 0
+        safeWebLoad(webView, "about:blank")
+    }
+
+    LaunchedEffect(currentTabId) {
+        webView = webViews[currentTabId]
     }
 
     val pendingBrowser by vm.pendingBrowserText.collectAsState()
@@ -374,14 +433,6 @@ fun BrowserScreen(
         val cand = sniffer.onJsHint(u, k, m, page)
         if (cand != null && cand.kind != MediaKind.IMAGE) mediaPrompt = cand
     }
-    val onPageTitle = rememberUpdatedState<(String?, String) -> Unit> { title, url ->
-        val tab = currentTabRef
-        val idx = tabs.indexOfFirst { it.id == tab.id }
-        if (idx >= 0) tabs[idx] = tabs[idx].copy(title = title?.takeIf { it.isNotBlank() } ?: tabs[idx].title, url = url)
-        pageTitle = title ?: pageTitle
-        address = url
-    }
-
     Box(Modifier.fillMaxSize().flowBackdrop()) {
         Column(Modifier.fillMaxSize()) {
             // 顶栏：玻璃地址栏与标签
@@ -450,193 +501,215 @@ fun BrowserScreen(
                 }
             }
 
-            // 内容区
+            // 内容区：每个标签页保留独立 WebView，切换标签不重新加载页面
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            setBackgroundColor(webBackgroundArgb)
-                            this.settings.javaScriptEnabled = true
-                            this.settings.domStorageEnabled = true
-                            this.settings.databaseEnabled = true
-                            this.settings.mediaPlaybackRequiresUserGesture = false
-                            this.settings.allowFileAccess = false
-                            this.settings.allowContentAccess = false
-                            this.settings.loadsImagesAutomatically = true
-                            this.settings.useWideViewPort = true
-                            this.settings.loadWithOverviewMode = true
-                            this.settings.setSupportMultipleWindows(true)
-                            this.settings.javaScriptCanOpenWindowsAutomatically = true
-                            this.settings.setSupportZoom(true)
-                            this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            this.settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            this.settings.builtInZoomControls = true
-                            this.settings.displayZoomControls = false
-                            this.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            addJavascriptInterface(BrowserJsBridge { u, k, m ->
-                                Handler(Looper.getMainLooper()).post { onMediaHint.value(u, k, m) }
-                            }, "FlowgetBridge")
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                    return try {
-                                        val req = request ?: return null
-                                        val url = req.url?.toString() ?: return null
-                                        if (blockTrackersRef.get() && isTrackerUrl(url)) {
-                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                tabs.forEach { tab ->
+                    val tabId = tab.id
+                    key(tabId) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    webViews[tabId] = this
+                                    setBackgroundColor(webBackgroundArgb)
+                                    this.settings.javaScriptEnabled = true
+                                    this.settings.domStorageEnabled = true
+                                    this.settings.databaseEnabled = true
+                                    this.settings.mediaPlaybackRequiresUserGesture = false
+                                    this.settings.allowFileAccess = false
+                                    this.settings.allowContentAccess = false
+                                    this.settings.loadsImagesAutomatically = true
+                                    this.settings.useWideViewPort = true
+                                    this.settings.loadWithOverviewMode = true
+                                    this.settings.setSupportMultipleWindows(true)
+                                    this.settings.javaScriptCanOpenWindowsAutomatically = true
+                                    this.settings.setSupportZoom(true)
+                                    this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                    this.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    this.settings.builtInZoomControls = true
+                                    this.settings.displayZoomControls = false
+                                    this.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    addJavascriptInterface(BrowserJsBridge { u, k, m ->
+                                        if (currentTabIdRef == tabId) {
+                                            Handler(Looper.getMainLooper()).post { onMediaHint.value(u, k, m) }
                                         }
-                                        // 注意：shouldInterceptRequest 运行在 WebView 后台线程，禁止调用 view.url 等 WebView 方法
-                                        val page = pageUrlRef.get()
-                                        val headers = req.requestHeaders.orEmpty()
-                                        try { sniffer.onRequest(url, null, headers, page) } catch (_: Throwable) { }
-                                        if (classifyResource(url) != null) {
-                                            resourceMimes[url] = req.requestHeaders?.get("Accept").orEmpty()
-                                        }
-                                        null
-                                    } catch (t: Throwable) {
-                                        FLog.w("BROWSER", "intercept error: ${t.message}")
-                                        null
-                                    }
-                                }
-
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                    return try {
-                                        val url = request?.url?.toString() ?: return false
-                                        if (url.startsWith("magnet:", true)) {
-                                            vm.enqueue(DownloadRequest(url = url, type = TaskType.BT)) { if (it is FlowResult.Success) vm.toast("已加入磁力下载") }
-                                            return true
-                                        }
-                                        if (url.startsWith("http://", true) || url.startsWith("https://", true)) return false
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            ctx.startActivity(intent)
-                                        } catch (_: Throwable) { }
-                                        true
-                                    } catch (t: Throwable) {
-                                        FLog.w("BROWSER", "override url error: ${t.message}")
-                                        false
-                                    }
-                                }
-
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    super.onPageStarted(view, url, favicon)
-                                    val u = url ?: return
-                                    pageUrlRef.set(u)
-                                    onPageTitle.value(view?.title, u)
-                                    progress = 0
-                                    sniffer.clear()
-                                    resources = emptyList()
-                                    mediaPrompt = null
-                                    lastSniffCount = 0
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    val u = url ?: return
-                                    progress = 100
-                                    pageUrlRef.set(u)
-                                    try { onPageTitle.value(view?.title, u) } catch (_: Throwable) { }
-                                    try {
-                                        view?.evaluateJavascript(SnifferScripts.HOOK_JS, null)
-                                        collectPageResources(view, u, ctx, sniffer) { list ->
-                                            resources = list
-                                            // 将页面视频/音频/图片资源纳入嗅探面板
-                                            list.filter { it.type == "VIDEO" || it.type == "AUDIO" }.forEach { res ->
-                                                sniffer.onJsHint(res.url, if (res.type == "VIDEO") "video" else "audio", "", u)
+                                    }, "FlowgetBridge")
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                            return try {
+                                                val req = request ?: return null
+                                                val url = req.url?.toString() ?: return null
+                                                if (blockTrackersRef.get() && isTrackerUrl(url)) {
+                                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                                }
+                                                // 注意：shouldInterceptRequest 运行在 WebView 后台线程，禁止调用 view.url 等 WebView 方法
+                                                if (currentTabIdRef == tabId) {
+                                                    val page = tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                                                    val headers = req.requestHeaders.orEmpty()
+                                                    try { sniffer.onRequest(url, null, headers, page) } catch (_: Throwable) { }
+                                                }
+                                                if (classifyResource(url) != null) {
+                                                    resourceMimes[url] = req.requestHeaders?.get("Accept").orEmpty()
+                                                }
+                                                null
+                                            } catch (t: Throwable) {
+                                                FLog.w("BROWSER", "intercept error: ${t.message}")
+                                                null
                                             }
                                         }
-                                    } catch (t: Throwable) { FLog.w("BROWSER", "inject error: ${t.message}") }
-                                    val tab = currentTabRef
-                                    if (!tab.incognito) {
-                                        scope.launch(Dispatchers.IO) {
+
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            return try {
+                                                val url = request?.url?.toString() ?: return false
+                                                if (url.startsWith("magnet:", true)) {
+                                                    vm.enqueue(DownloadRequest(url = url, type = TaskType.BT)) { if (it is FlowResult.Success) vm.toast("已加入磁力下载") }
+                                                    return true
+                                                }
+                                                if (url.startsWith("http://", true) || url.startsWith("https://", true)) return false
+                                                try {
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    ctx.startActivity(intent)
+                                                } catch (_: Throwable) { }
+                                                true
+                                            } catch (t: Throwable) {
+                                                FLog.w("BROWSER", "override url error: ${t.message}")
+                                                false
+                                            }
+                                        }
+
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            super.onPageStarted(view, url, favicon)
+                                            val u = url ?: return
+                                            val id = tabIdOfView(view) ?: tabId
+                                            updateTabPage(id, u, view?.title)
+                                            if (currentTabIdRef == id) {
+                                                progress = 0
+                                                sniffer.clear()
+                                                resources = emptyList()
+                                                mediaPrompt = null
+                                                lastSniffCount = 0
+                                            }
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            val u = url ?: return
+                                            val id = tabIdOfView(view) ?: tabId
+                                            val isHome = u.equals("about:blank", true)
+                                            updateTabPage(id, u, view?.title)
+                                            if (currentTabIdRef != id) return
+                                            progress = 100
+                                            if (isHome) return
                                             try {
-                                                vm.db.browserDao().insertHistory(com.flowget.app.data.db.BrowserHistoryEntity(url = u, title = view?.title ?: u, incognito = false))
-                                            } catch (_: Throwable) { }
+                                                view?.evaluateJavascript(SnifferScripts.HOOK_JS, null)
+                                                collectPageResources(view, u, ctx, sniffer) { list ->
+                                                    resources = list
+                                                    // 将页面视频/音频/图片资源纳入嗅探面板
+                                                    list.filter { it.type == "VIDEO" || it.type == "AUDIO" }.forEach { res ->
+                                                        sniffer.onJsHint(res.url, if (res.type == "VIDEO") "video" else "audio", "", u)
+                                                    }
+                                                }
+                                            } catch (t: Throwable) { FLog.w("BROWSER", "inject error: ${t.message}") }
+                                            val tabNow = tabs.firstOrNull { it.id == id }
+                                            if (tabNow != null && !tabNow.incognito) {
+                                                scope.launch(Dispatchers.IO) {
+                                                    try {
+                                                        vm.db.browserDao().insertHistory(com.flowget.app.data.db.BrowserHistoryEntity(url = u, title = view?.title ?: u, incognito = false))
+                                                    } catch (_: Throwable) { }
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress }
-                                override fun onReceivedTitle(view: WebView?, title: String?) {
-                                    val tab = currentTabRef
-                                    val idx = tabs.indexOfFirst { it.id == tab.id }
-                                    if (idx >= 0 && !title.isNullOrBlank()) tabs[idx] = tabs[idx].copy(title = title)
-                                    pageTitle = title ?: pageTitle
-                                }
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            val id = tabIdOfView(view) ?: tabId
+                                            if (currentTabIdRef == id) progress = newProgress
+                                        }
+                                        override fun onReceivedTitle(view: WebView?, title: String?) {
+                                            if (title.isNullOrBlank() || title.equals("about:blank", true)) return
+                                            val id = tabIdOfView(view) ?: tabId
+                                            val idx = tabs.indexOfFirst { it.id == id }
+                                            if (idx >= 0) tabs[idx] = tabs[idx].copy(title = title)
+                                            if (currentTabIdRef == id) pageTitle = title
+                                        }
 
-                                override fun onCreateWindow(
-                                    view: WebView?,
-                                    isDialog: Boolean,
-                                    isUserGesture: Boolean,
-                                    resultMsg: Message?
-                                ): Boolean {
-                                    val mainView = view ?: return false
-                                    val popup = WebView(mainView.context)
-                                    popup.webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
-                                            val target = request?.url?.toString() ?: return true
-                                            if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
-                                                safeWebLoad(mainView, target)
+                                        override fun onCreateWindow(
+                                            view: WebView?,
+                                            isDialog: Boolean,
+                                            isUserGesture: Boolean,
+                                            resultMsg: Message?
+                                        ): Boolean {
+                                            val mainView = view ?: return false
+                                            val popup = WebView(mainView.context)
+                                            popup.webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                                                    val target = request?.url?.toString() ?: return true
+                                                    if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                                                        safeWebLoad(mainView, target)
+                                                    }
+                                                    return true
+                                                }
+
+                                                override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                                                    if (!url.isNullOrBlank() && url != "about:blank") {
+                                                        if (url.startsWith("http://", true) || url.startsWith("https://", true)) safeWebLoad(mainView, url)
+                                                        v?.stopLoading()
+                                                    }
+                                                }
                                             }
+                                            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                            transport.webView = popup
+                                            resultMsg.sendToTarget()
                                             return true
                                         }
 
-                                        override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
-                                            if (!url.isNullOrBlank() && url != "about:blank") {
-                                                if (url.startsWith("http://", true) || url.startsWith("https://", true)) safeWebLoad(mainView, url)
-                                                v?.stopLoading()
-                                            }
+                                        override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                            if (view == null || result == null) return false
+                                            android.app.AlertDialog.Builder(view.context)
+                                                .setMessage(message.orEmpty())
+                                                .setPositiveButton("确定") { _, _ -> result.confirm() }
+                                                .setOnCancelListener { result.confirm() }
+                                                .show()
+                                            return true
+                                        }
+
+                                        override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                            if (view == null || result == null) return false
+                                            android.app.AlertDialog.Builder(view.context)
+                                                .setMessage(message.orEmpty())
+                                                .setPositiveButton("确定") { _, _ -> result.confirm() }
+                                                .setNegativeButton("取消") { _, _ -> result.cancel() }
+                                                .setOnCancelListener { result.cancel() }
+                                                .show()
+                                            return true
                                         }
                                     }
-                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                    transport.webView = popup
-                                    resultMsg.sendToTarget()
-                                    return true
+                                    setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                                        val pageUrl = tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                                        downloadHandler.value(WebDownload(url, mimetype.orEmpty(), contentDisposition, userAgent, contentLength, pageUrl))
+                                    }
+                                    if (currentTabIdRef == tabId) webView = this
+                                    val initial = tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                                    if (initial.isNotBlank() && !initial.equals("about:blank", true)) {
+                                        try { this.loadUrl(initial) } catch (t: Throwable) { FLog.w("BROWSER", "initial load failed: ${t.message}") }
+                                    }
                                 }
-
-                                override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                                    if (view == null || result == null) return false
-                                    android.app.AlertDialog.Builder(view.context)
-                                        .setMessage(message.orEmpty())
-                                        .setPositiveButton("确定") { _, _ -> result.confirm() }
-                                        .setOnCancelListener { result.confirm() }
-                                        .show()
-                                    return true
-                                }
-
-                                override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                                    if (view == null || result == null) return false
-                                    android.app.AlertDialog.Builder(view.context)
-                                        .setMessage(message.orEmpty())
-                                        .setPositiveButton("确定") { _, _ -> result.confirm() }
-                                        .setNegativeButton("取消") { _, _ -> result.cancel() }
-                                        .setOnCancelListener { result.cancel() }
-                                        .show()
-                                    return true
-                                }
+                            },
+                            update = { wv ->
+                                val visible = isActive && currentTabId == tabId && currentTab.url.isNotBlank()
+                                wv.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+                                wv.setBackgroundColor(webBackgroundArgb)
+                                wv.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
                             }
-                            setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-                                downloadHandler.value(WebDownload(url, mimetype.orEmpty(), contentDisposition, userAgent, contentLength, currentTabRef.url))
-                            }
-                            webView = this
-                            val initial = pendingBrowserTextOrEmpty(currentTabRef.url, pendingBrowserUrlValue = address)
-                            if (initial.isNotBlank()) {
-                                try { this.loadUrl(initial) } catch (t: Throwable) { FLog.w("BROWSER", "initial load failed: ${t.message}") }
-                            }
-                        }
-                    },
-                    update = { wv ->
-                        wv.setBackgroundColor(webBackgroundArgb)
-                        wv.settings.userAgentString = currentSettings.browserUserAgent.takeIf { it.isNotBlank() } ?: DEFAULT_BROWSER_UA
+                        )
                     }
-                )
+                }
 
                 if (currentTab.url.isBlank()) {
                     // 导航主页：显式铺主题背景，避免 WebView 默认黑底在浅色模式下透出
-                    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 176.dp)) {
                         Box(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(24.dp))
@@ -768,22 +841,28 @@ fun BrowserScreen(
                     }
                 }
             }
+        }
 
-            // 底部导航栏（浏览器内）悬浮玻璃胶囊
-            val navItems = listOf(
-                Triple(Icons.Default.ArrowBack, "后退", "back"),
-                Triple(Icons.Default.ArrowForward, "前进", "forward"),
-                Triple(Icons.Default.Refresh, "刷新", "refresh"),
-                Triple(Icons.Default.Home, "主页", "home"),
-                Triple(Icons.Default.Bookmark, "书签", "bookmarks"),
-                Triple(Icons.Default.Download, "资源", "resources")
-            )
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-                    .flowGlass(radius = 26.dp, alpha = 0.95f)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // 底部导航栏（浏览器内）悬浮玻璃胶囊，叠加在网页内容之上，避开应用主 Dock
+        val navItems = listOf(
+            Triple(Icons.Default.ArrowBack, "后退", "back"),
+            Triple(Icons.Default.ArrowForward, "前进", "forward"),
+            Triple(Icons.Default.Refresh, "刷新", "refresh"),
+            Triple(Icons.Default.Home, "主页", "home"),
+            Triple(Icons.Default.Bookmark, "书签", "bookmarks"),
+            Triple(Icons.Default.Download, "资源", "resources")
+        )
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 84.dp)
+                .padding(vertical = 6.dp)
+                .flowGlass(radius = 26.dp, alpha = 0.82f)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
                 navItems.forEach { (icon, label, action) ->
                     Column(
                         modifier = Modifier
@@ -792,14 +871,15 @@ fun BrowserScreen(
                             .clip(RoundedCornerShape(16.dp))
                             .clickable {
                                 when (action) {
-                                    "back" -> webView?.goBack()
+                                    "back" -> if (webView?.canGoBack() == true) {
+                                        webView?.goBack()
+                                    } else if (currentTabRef.url.isNotBlank()) {
+                                        // 网页历史到头时回到浏览器主页，避免停留在空白 WebView 或无法返回
+                                        goHome()
+                                    }
                                     "forward" -> webView?.goForward()
                                     "refresh" -> webView?.reload()
-                                    "home" -> {
-                                        val idx = tabs.indexOfFirst { it.id == currentTabRef.id }
-                                        if (idx >= 0) tabs[idx] = tabs[idx].copy(url = "", title = "新标签页")
-                                        address = ""; pageTitle = "新标签页"; safeWebLoad(webView, "about:blank"); sniffer.clear(); resources = emptyList()
-                                    }
+                                    "home" -> goHome()
                                     "bookmarks" -> showBookmarks = true
                                     "resources" -> {
                                         resources = emptyList()
@@ -850,7 +930,6 @@ fun BrowserScreen(
                     Text("嗅探", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                 }
             }
-        }
     }
 
     // 菜单
@@ -860,8 +939,8 @@ fun BrowserScreen(
             title = { Text("浏览器菜单") },
             text = {
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                    BrowserMenuRow("新建普通标签") { showMenu = false; val id = nextTabId++; tabs.add(BrowserTab(id, url = settings.browserCustomHome)); currentTabId = id; address = settings.browserCustomHome; safeWebLoad(webView, settings.browserCustomHome.ifBlank { "about:blank" }) }
-                    BrowserMenuRow("新建无痕标签") { showMenu = false; val id = nextTabId++; tabs.add(BrowserTab(id, title = "无痕标签", url = "", incognito = true)); currentTabId = id; address = ""; safeWebLoad(webView, "about:blank"); vm.toast("无痕标签不写入历史") }
+                    BrowserMenuRow("新建普通标签") { showMenu = false; val id = nextTabId++; tabs.add(BrowserTab(id, url = settings.browserCustomHome)); currentTabId = id; address = settings.browserCustomHome; pageTitle = "新标签页" }
+                    BrowserMenuRow("新建无痕标签") { showMenu = false; val id = nextTabId++; tabs.add(BrowserTab(id, title = "新标签页", url = "", incognito = true)); currentTabId = id; address = ""; pageTitle = "新标签页"; vm.toast("无痕标签不写入历史") }
                     BrowserMenuRow("页面内查找") { showMenu = false; showFind = true }
                     BrowserMenuRow("书签与导航管理") { showMenu = false; showBookmarks = true }
                     BrowserMenuRow("历史记录") { showMenu = false; showHistory = true }
@@ -912,8 +991,8 @@ fun BrowserScreen(
                     tabs.forEach { tab ->
                         Row(Modifier.fillMaxWidth().clickable {
                             currentTabId = tab.id; address = tab.url; pageTitle = tab.title; showTabs = false
+                            webView = webViews[tab.id]
                             sniffer.clear(); resources = emptyList()
-                            if (tab.url.isBlank()) safeWebLoad(webView, "about:blank") else safeWebLoad(webView, tab.url)
                         }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (tab.incognito) { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }
                             Column(Modifier.weight(1f)) {
@@ -923,10 +1002,16 @@ fun BrowserScreen(
                             if (tabs.size > 1) {
                                 IconButton(onClick = {
                                     val idx = tabs.indexOfFirst { it.id == tab.id }
-                                    tabs.removeAt(idx)
+                                    if (idx >= 0) tabs.removeAt(idx)
+                                    webViews.remove(tab.id)?.let { oldView ->
+                                        try { oldView.stopLoading(); oldView.destroy() } catch (_: Throwable) { }
+                                    }
                                     if (currentTabId == tab.id) {
-                                        val next = tabs.first()
-                                        currentTabId = next.id; address = next.url; safeWebLoad(webView, next.url.ifBlank { "about:blank" })
+                                        val next = tabs.firstOrNull()
+                                        if (next != null) {
+                                            currentTabId = next.id; address = next.url; pageTitle = next.title
+                                            webView = webViews[next.id]
+                                        }
                                     }
                                 }) { Icon(Icons.Default.Close, "关闭标签", modifier = Modifier.size(16.dp)) }
                             }
@@ -939,16 +1024,14 @@ fun BrowserScreen(
                 Button(onClick = {
                     val id = nextTabId++
                     tabs.add(BrowserTab(id, url = settings.browserCustomHome, incognito = false))
-                    currentTabId = id; address = settings.browserCustomHome; showTabs = false
-                    safeWebLoad(webView, settings.browserCustomHome.ifBlank { "about:blank" })
+                    currentTabId = id; address = settings.browserCustomHome; pageTitle = "新标签页"; showTabs = false
                 }) { Text("新建标签") }
             },
             dismissButton = {
                 OutlinedButton(onClick = {
                     val id = nextTabId++
-                    tabs.add(BrowserTab(id, title = "无痕标签", url = "", incognito = true))
-                    currentTabId = id; address = ""; showTabs = false
-                    safeWebLoad(webView, "about:blank")
+                    tabs.add(BrowserTab(id, title = "新标签页", url = "", incognito = true))
+                    currentTabId = id; address = ""; pageTitle = "新标签页"; showTabs = false
                 }) { Text("无痕标签") }
             }
         )
@@ -1204,9 +1287,20 @@ fun BrowserScreen(
         )
     }
 
+    LaunchedEffect(isActive, currentTabId, tabs.size) {
+        webViews.forEach { (id, wv) ->
+            try {
+                if (isActive && id == currentTabId) wv.onResume() else wv.onPause()
+            } catch (_: Throwable) { }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
-            try { webView?.stopLoading(); webView?.destroy() } catch (_: Throwable) { }
+            webViews.values.forEach { wv ->
+                try { wv.stopLoading(); wv.destroy() } catch (_: Throwable) { }
+            }
+            webViews.clear()
             webView = null
         }
     }

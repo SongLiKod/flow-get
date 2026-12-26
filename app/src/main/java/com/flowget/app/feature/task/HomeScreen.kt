@@ -172,6 +172,9 @@ fun HomeScreen(
     var speedTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
     var tagTarget by remember { mutableStateOf<TaskSnapshot?>(null) }
     var exportFile by remember { mutableStateOf<java.io.File?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDelete by remember { mutableStateOf(false) }
 
     fun prepareTaskExport(taskId: String) {
         scope.launch {
@@ -255,27 +258,43 @@ fun HomeScreen(
         containerColor = Color.Transparent,
         topBar = {
             IosLargeTitle(
-                title = "任务",
-                subtitle = if (totalSpeed > 0) "↓ ${Formatters.speed(totalSpeed)} · 进行中 ${counters.downloading} · 等待 ${counters.queued}" else "找得到、下得快、断得续、看得成"
+                title = if (selectionMode) "已选 ${selectedIds.size} 项" else "任务",
+                subtitle = if (selectionMode) "点击任务多选，可批量删除" else if (totalSpeed > 0) "↓ ${Formatters.speed(totalSpeed)} · 进行中 ${counters.downloading} · 等待 ${counters.queued}" else "找得到、下得快、断得续、看得成"
             ) {
-                ThemeQuickToggle(vm)
-                IconButton(onClick = { showAdd = true; prefillLink = "" }) { Icon(Icons.Default.Add, "添加任务", tint = MaterialTheme.colorScheme.primary) }
-                Box {
-                    IconButton(onClick = { showOverflow = true }) { Icon(Icons.Default.MoreVert, "更多", tint = MaterialTheme.colorScheme.primary) }
-                    DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
-                        DropdownMenuItem(text = { Text("全部开始") }, onClick = { showOverflow = false; scope.launch { vm.engine.startAll() } })
-                        DropdownMenuItem(text = { Text("全部暂停") }, onClick = { showOverflow = false; scope.launch { vm.engine.pauseAll() } })
-                        DropdownMenuItem(text = { Text("导出任务备份") }, onClick = {
-                            showOverflow = false
-                            scope.launch { backupText = com.flowget.app.core.task.TaskBackup.exportJson(vm.db); showBackupDialog = true }
-                        })
-                        DropdownMenuItem(text = { Text("从备份恢复") }, onClick = { showOverflow = false; showImportDialog = true })
-                        DropdownMenuItem(text = { Text("清理已删除任务") }, onClick = {
-                            showOverflow = false
-                            scope.launch { tasks.filter { it.status == "DELETED" }.forEach { vm.engine.purgeDeleted(it.id) }; vm.toast("已清理已删除任务") }
-                        })
-                        DropdownMenuItem(text = { Text("RSS 订阅") }, onClick = { showOverflow = false; onOpenRss() })
-                        DropdownMenuItem(text = { Text("设置") }, onClick = { showOverflow = false; onOpenSettings() })
+                if (selectionMode) {
+                    val allSelected = filtered.isNotEmpty() && selectedIds.size == filtered.size
+                    TextButton(onClick = {
+                        selectedIds = if (allSelected) emptySet() else filtered.map { it.id }.toSet()
+                    }) { Text(if (allSelected) "取消全选" else "全选", fontSize = 12.sp) }
+                    TextButton(onClick = { showBatchDelete = true }, enabled = selectedIds.isNotEmpty()) {
+                        Text("删除", fontSize = 12.sp, color = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+                    }
+                    IconButton(onClick = { selectionMode = false; selectedIds = emptySet() }) {
+                        Icon(Icons.Default.Close, "完成", tint = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    ThemeQuickToggle(vm)
+                    IconButton(onClick = { selectionMode = true; selectedIds = emptySet() }) {
+                        Icon(Icons.Default.CheckCircle, "批量选择", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    IconButton(onClick = { showAdd = true; prefillLink = "" }) { Icon(Icons.Default.Add, "添加任务", tint = MaterialTheme.colorScheme.primary) }
+                    Box {
+                        IconButton(onClick = { showOverflow = true }) { Icon(Icons.Default.MoreVert, "更多", tint = MaterialTheme.colorScheme.primary) }
+                        DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                            DropdownMenuItem(text = { Text("全部开始") }, onClick = { showOverflow = false; scope.launch { vm.engine.startAll() } })
+                            DropdownMenuItem(text = { Text("全部暂停") }, onClick = { showOverflow = false; scope.launch { vm.engine.pauseAll() } })
+                            DropdownMenuItem(text = { Text("导出任务备份") }, onClick = {
+                                showOverflow = false
+                                scope.launch { backupText = com.flowget.app.core.task.TaskBackup.exportJson(vm.db); showBackupDialog = true }
+                            })
+                            DropdownMenuItem(text = { Text("从备份恢复") }, onClick = { showOverflow = false; showImportDialog = true })
+                            DropdownMenuItem(text = { Text("清理已删除任务") }, onClick = {
+                                showOverflow = false
+                                scope.launch { tasks.filter { it.status == "DELETED" }.forEach { vm.engine.purgeDeleted(it.id) }; vm.toast("已清理已删除任务") }
+                            })
+                            DropdownMenuItem(text = { Text("RSS 订阅") }, onClick = { showOverflow = false; onOpenRss() })
+                            DropdownMenuItem(text = { Text("设置") }, onClick = { showOverflow = false; onOpenSettings() })
+                        }
                     }
                 }
             }
@@ -284,6 +303,7 @@ fun HomeScreen(
             val fabShape = RoundedCornerShape(999.dp)
             Row(
                 modifier = Modifier
+                    .padding(bottom = 76.dp)
                     .shadow(10.dp, fabShape, clip = false)
                     .clip(fabShape)
                     .background(FlowTokens.primaryGradient)
@@ -364,7 +384,12 @@ fun HomeScreen(
                             onResume = { scope.launch { vm.engine.resume(task.id) } },
                             onRetry = { scope.launch { vm.engine.retry(task.id) } },
                             onExport = { prepareTaskExport(task.id) },
-                            onMore = { actionTarget = task }
+                            onMore = { actionTarget = task },
+                            selectionMode = selectionMode,
+                            selected = task.id in selectedIds,
+                            onToggleSelect = {
+                                selectedIds = if (task.id in selectedIds) selectedIds - task.id else selectedIds + task.id
+                            }
                         )
                     }
                 }
@@ -429,6 +454,39 @@ fun HomeScreen(
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
+        )
+    }
+
+    if (showBatchDelete) {
+        var deleteFiles by remember { mutableStateOf(false) }
+        val count = selectedIds.size
+        AlertDialog(
+            onDismissRequest = { showBatchDelete = false },
+            title = { Text("批量删除任务") },
+            text = {
+                Column {
+                    Text("确定删除选中的 $count 个任务？")
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { deleteFiles = !deleteFiles }) {
+                        Checkbox(checked = deleteFiles, onCheckedChange = { deleteFiles = it })
+                        Text("同时删除已下载的本地文件与分片", fontSize = 13.sp)
+                    }
+                    if (deleteFiles) Text("此操作不可恢复", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ids = selectedIds.toList()
+                    showBatchDelete = false
+                    selectionMode = false
+                    selectedIds = emptySet()
+                    scope.launch {
+                        ids.forEach { id -> vm.engine.cancel(id, deleteFiles) }
+                        vm.toast("已删除 ${ids.size} 个任务")
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { showBatchDelete = false }) { Text("取消") } }
         )
     }
 
@@ -574,7 +632,10 @@ private fun TaskCard(
     onResume: () -> Unit,
     onRetry: () -> Unit,
     onExport: () -> Unit,
-    onMore: () -> Unit
+    onMore: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {}
 ) {
     val statusColor = when (task.status) {
         "COMPLETED" -> FlowTokens.Green
@@ -626,12 +687,12 @@ private fun TaskCard(
     }
     val shape = RoundedCornerShape(22.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable { onOpen() },
+        modifier = Modifier.fillMaxWidth().clickable { if (selectionMode) onToggleSelect() else onOpen() },
         shape = shape,
-        color = MaterialTheme.colorScheme.surface,
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         shadowElevation = 1.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(
@@ -677,14 +738,18 @@ private fun TaskCard(
                             task.tags?.takeIf { it.isNotBlank() }?.let { TagBadge(it.take(10), FlowTokens.Violet) }
                         }
                     }
-                    FlowGlassIconButton(
-                        icon = Icons.Default.MoreVert,
-                        contentDescription = "更多",
-                        onClick = onMore,
-                        size = 32.dp,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        background = MaterialTheme.colorScheme.surfaceVariant
-                    )
+                    if (selectionMode) {
+                        Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+                    } else {
+                        FlowGlassIconButton(
+                            icon = Icons.Default.MoreVert,
+                            contentDescription = "更多",
+                            onClick = onMore,
+                            size = 32.dp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            background = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    }
                 }
                 Spacer(Modifier.height(11.dp))
                 if (task.status == "DOWNLOADING" || task.status == "CONNECTING" || task.status == "PAUSED" || task.status == "QUEUED" || task.status == "MERGING" || task.status == "VERIFYING") {

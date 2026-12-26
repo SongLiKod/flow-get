@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,23 +42,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.compose.ui.zIndex
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -248,8 +256,24 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
     val snackbarHostState = remember { SnackbarHostState() }
     val settings by vm.settings.collectAsState()
     val backStack by navController.currentBackStackEntryAsState()
-    val currentRoute = backStack?.destination?.route
+    val overlayRoute = backStack?.destination?.route
+    val overlayActive = overlayRoute != null && overlayRoute != "tabs"
     val onboardingDone = settings.onboardingDone && settings.privacyAccepted
+    val focusManager = LocalFocusManager.current
+
+    var activeTab by rememberSaveable { mutableStateOf(vm.container.lastActiveTab) }
+    val visitedTabs = remember {
+        mutableStateListOf("home").apply { if (activeTab != "home") add(activeTab) }
+    }
+    val switchTab: (String) -> Unit = { route ->
+        activeTab = route
+        if (route !in visitedTabs) visitedTabs.add(route)
+    }
+    LaunchedEffect(activeTab) {
+        vm.container.lastActiveTab = activeTab
+        focusManager.clearFocus()
+    }
+    BackHandler(enabled = !overlayActive && activeTab != "home") { switchTab("home") }
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -274,7 +298,11 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
         val route = pendingRoute ?: return@LaunchedEffect
         onRouteConsumed()
         kotlinx.coroutines.delay(120)
-        try { navController.navigate(route) { launchSingleTop = true } } catch (_: Throwable) { }
+        if (route in BOTTOM_ITEMS.map { it.route }) {
+            switchTab(route)
+        } else {
+            try { navController.navigate(route) { launchSingleTop = true } } catch (_: Throwable) { }
+        }
     }
     LaunchedEffect(onboardingDone) {
         if (onboardingDone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -287,7 +315,8 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
         return
     }
 
-    val showBottom = currentRoute in BOTTOM_ITEMS.map { it.route }
+    // 底部 Tab 页面常驻组合，切换时只改变可见性，避免搜索状态与 WebView 页面被销毁重建
+    val showBottom = !overlayActive
     Box(Modifier.fillMaxSize().flowBackdrop()) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -300,49 +329,77 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
             }
         ) { padding ->
             Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+                Box(Modifier.fillMaxSize()) {
+                    visitedTabs.forEach { tab ->
+                        val active = tab == activeTab
+                        key(tab) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (active) 1f else 0f)
+                                    .then(
+                                        if (active) Modifier
+                                        else Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }
+                                    )
+                            ) {
+                                when (tab) {
+                                    "home" -> HomeScreen(
+                                        vm = vm,
+                                        onOpenTask = { navController.navigate("task/$it") },
+                                        onOpenPlayer = { navController.navigate("player?taskId=${Uri.encode(it)}") },
+                                        onOpenNetdisk = { navController.navigate("netdisk") },
+                                        onOpenShortVideo = { text -> vm.openShortVideo(text); navController.navigate("shorts") },
+                                        onOpenRss = { navController.navigate("rss") },
+                                        onOpenSettings = { switchTab("settings") }
+                                    )
+                                    "browser" -> BrowserScreen(
+                                        vm = vm,
+                                        isActive = active,
+                                        onOpenShortVideo = { text -> vm.openShortVideo(text); navController.navigate("shorts") },
+                                        onOpenNetdisk = { text -> vm.openNetdisk(text); navController.navigate("netdisk") }
+                                    )
+                                    "search" -> SearchScreen(
+                                        vm = vm,
+                                        onOpenBrowser = { url -> vm.openInBrowser(url); switchTab("browser") },
+                                        onOpenNetdisk = { text -> vm.openNetdisk(text); navController.navigate("netdisk") },
+                                        onOpenPlayerPath = { path, title -> navController.navigate("player?path=${Uri.encode(path)}&title=${Uri.encode(title)}") }
+                                    )
+                                    "library" -> LibraryScreen(
+                                        vm = vm,
+                                        onOpenPlayerPath = { path, title -> navController.navigate("player?path=${Uri.encode(path)}&title=${Uri.encode(title)}") }
+                                    )
+                                    "settings" -> SettingsScreen(
+                                        vm = vm,
+                                        onOpenNetdisk = { navController.navigate("netdisk") },
+                                        onOpenShortVideo = { vm.openShortVideo(""); navController.navigate("shorts") },
+                                        onOpenRss = { navController.navigate("rss") },
+                                        onOpenApiManager = { navController.navigate("apis") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // 隐藏的 Tab 仍在组合中保留状态，用一层透明拦截器避免误触
+                    if (visitedTabs.size > 1) {
+                        Box(Modifier.fillMaxSize().zIndex(0.5f).blockPointerEvents())
+                    }
+                    // 二级页面覆盖时，底部 Tab 不允许响应触摸
+                    if (overlayActive) {
+                        Box(Modifier.fillMaxSize().zIndex(2f).blockPointerEvents())
+                    }
+                }
+
+                // 二级页面自带的透明 Scaffold 需要统一的整屏背景，避免透出下方常驻 Tab 的文字
+                if (overlayActive) {
+                    Box(Modifier.fillMaxSize().flowBackdrop())
+                }
+
                 NavHost(
                     navController = navController,
-                    startDestination = "home",
-                    modifier = Modifier.fillMaxSize().padding(bottom = if (showBottom) 84.dp else 0.dp)
+                    startDestination = "tabs",
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    composable("home") {
-                        HomeScreen(
-                            vm = vm,
-                            onOpenTask = { navController.navigate("task/$it") },
-                            onOpenPlayer = { navController.navigate("player?taskId=${Uri.encode(it)}") },
-                            onOpenNetdisk = { navController.navigate("netdisk") },
-                            onOpenShortVideo = { text -> vm.openShortVideo(text); navController.navigate("shorts") },
-                            onOpenRss = { navController.navigate("rss") },
-                            onOpenSettings = { navController.navigate("settings") }
-                        )
-                    }
-                    composable("browser") {
-                        BrowserScreen(
-                            vm = vm,
-                            onOpenShortVideo = { text -> vm.openShortVideo(text); navController.navigate("shorts") },
-                            onOpenNetdisk = { text -> vm.openNetdisk(text); navController.navigate("netdisk") }
-                        )
-                    }
-                    composable("search") {
-                        SearchScreen(
-                            vm = vm,
-                            onOpenBrowser = { url -> vm.openInBrowser(url); navController.navigate("browser") },
-                            onOpenNetdisk = { text -> vm.openNetdisk(text); navController.navigate("netdisk") },
-                            onOpenPlayerPath = { path, title -> navController.navigate("player?path=${Uri.encode(path)}&title=${Uri.encode(title)}") }
-                        )
-                    }
-                    composable("library") {
-                        LibraryScreen(vm = vm, onOpenPlayerPath = { path, title -> navController.navigate("player?path=${Uri.encode(path)}&title=${Uri.encode(title)}") })
-                    }
-                    composable("settings") {
-                        SettingsScreen(
-                            vm = vm,
-                            onOpenNetdisk = { navController.navigate("netdisk") },
-                            onOpenShortVideo = { vm.openShortVideo(""); navController.navigate("shorts") },
-                            onOpenRss = { navController.navigate("rss") },
-                            onOpenApiManager = { navController.navigate("apis") }
-                        )
-                    }
+                    composable("tabs") { }
                     composable("apis") {
                         ApiManagerScreen(vm = vm, onBack = { navController.popBackStack() })
                     }
@@ -367,10 +424,26 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
                         )
                     }
                     composable("netdisk") {
-                        NetdiskScreen(vm = vm, onBack = { navController.popBackStack() }, onOpenOfficial = { url -> vm.openInBrowser(url); navController.navigate("browser") })
+                        NetdiskScreen(
+                            vm = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenOfficial = { url ->
+                                vm.openInBrowser(url)
+                                navController.popBackStack()
+                                switchTab("browser")
+                            }
+                        )
                     }
                     composable("shorts") {
-                        ShortVideoScreen(vm = vm, onBack = { navController.popBackStack() }, onOpenBrowser = { url -> vm.openInBrowser(url); navController.navigate("browser") })
+                        ShortVideoScreen(
+                            vm = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenBrowser = { url ->
+                                vm.openInBrowser(url)
+                                navController.popBackStack()
+                                switchTab("browser")
+                            }
+                        )
                     }
                     composable("rss") {
                         RssScreen(vm = vm, onBack = { navController.popBackStack() })
@@ -378,27 +451,24 @@ private fun AppRoot(vm: MainViewModel, pendingRoute: String?, onRouteConsumed: (
                 }
                 if (showBottom) {
                     IosFloatingTabBar(
-                        currentRoute = currentRoute.orEmpty(),
-                        onSelect = { route ->
-                            if (currentRoute != route) {
-                                navController.navigate(route) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            }
-                        },
+                        currentRoute = activeTab,
+                        onSelect = { route -> if (activeTab != route) switchTab(route) },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 22.dp).padding(bottom = 10.dp)
                     )
                 }
             }
         }
         torrentImport?.let { imp ->
-            TorrentPreviewDialog(vm = vm, import = imp, onDismiss = { torrentImport = null }, onAdded = { torrentImport = null; navController.navigate("home") { launchSingleTop = true } })
+            TorrentPreviewDialog(vm = vm, import = imp, onDismiss = { torrentImport = null }, onAdded = { torrentImport = null; switchTab("home") })
         }
     }
 }
 
+private fun Modifier.blockPointerEvents(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) { awaitPointerEvent() }
+    }
+}
 
 @Composable
 private fun IosFloatingTabBar(
@@ -410,7 +480,7 @@ private fun IosFloatingTabBar(
     Surface(
         modifier = modifier.fillMaxWidth().height(66.dp).shadow(16.dp, shape, clip = false),
         shape = shape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))

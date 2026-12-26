@@ -61,6 +61,7 @@ interface MediaDao {
     @Query("UPDATE media_item SET favorite = :fav WHERE id = :id") suspend fun setFavorite(id: String, fav: Boolean)
     @Query("DELETE FROM media_item WHERE id = :id") suspend fun delete(id: String)
     @Query("DELETE FROM media_item WHERE path = :path") suspend fun deleteByPath(path: String)
+    @Query("DELETE FROM media_item WHERE path = :path OR path LIKE :path || '/%'") suspend fun deleteByPathTree(path: String)
     @Query("SELECT * FROM media_item WHERE path = :path LIMIT 1") suspend fun getByPath(path: String): MediaItemEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveHistory(history: PlayHistoryEntity)
     @Query("SELECT * FROM play_history WHERE mediaId = :id") suspend fun getHistory(id: String): PlayHistoryEntity?
@@ -78,7 +79,8 @@ interface SearchDao {
     @Query("DELETE FROM search_source WHERE id = :id") suspend fun deleteSource(id: String)
 
     @Insert suspend fun addHistory(history: SearchHistoryEntity): Long
-    @Query("SELECT * FROM search_history ORDER BY createdAt DESC LIMIT 100") fun observeHistory(): Flow<List<SearchHistoryEntity>>
+    @Query("DELETE FROM search_history WHERE keyword = :keyword COLLATE NOCASE") suspend fun deleteHistoryByKeyword(keyword: String)
+    @Query("SELECT * FROM search_history WHERE id IN (SELECT MAX(id) FROM search_history GROUP BY keyword COLLATE NOCASE) ORDER BY createdAt DESC LIMIT 100") fun observeHistory(): Flow<List<SearchHistoryEntity>>
     @Query("DELETE FROM search_history") suspend fun clearHistory()
 
     @Insert suspend fun addFavorite(fav: SearchFavoriteEntity): Long

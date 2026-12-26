@@ -48,7 +48,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
@@ -489,8 +488,8 @@ fun SettingsScreen(
                     }
                 }
 
-                if (query.isBlank() || query.containsAny("主题", "外观", "字号", "语言", "深色", "浅色")) {
-                    IosSectionHeader("外观与语言")
+                if (query.isBlank() || query.containsAny("主题", "外观", "字号", "深色", "浅色")) {
+                    IosSectionHeader("外观")
                     IosGroup {
                         Matches("主题", "深色", "浅色") {
                             IosSegmentedRow(
@@ -503,15 +502,6 @@ fun SettingsScreen(
                         }
                         Matches("字号缩放", "字体") {
                             SettingSliderRow("界面字号缩放", "${"%.2f".format(settings.fontScale)}x", settings.fontScale, 0.85f..1.4f, 5) { v -> update { it.copy(fontScale = v) } }
-                            IosDivider()
-                        }
-                        Matches("语言", "中文", "English") {
-                            IosSegmentedRow(
-                                title = "语言",
-                                options = listOf("zh" to "简体中文", "en" to "English"),
-                                selected = settings.language,
-                                onSelect = { k -> update { it.copy(language = k) }; vm.toast("语言设置已保存（当前界面以简体中文为主）") }
-                            )
                         }
                     }
                 }

@@ -98,6 +98,9 @@ class AppContainer(private val context: Context) {
     val pendingShortVideoText = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pendingSearchKeyword = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pendingTorrentShare = kotlinx.coroutines.flow.MutableStateFlow<Pair<ByteArray, String>?>(null)
+    @Volatile var lastActiveTab: String = "home"
+    val searchUiSession = com.flowget.app.feature.search.SearchUiSessionState(context)
+    val browserUiSession = com.flowget.app.feature.browser.BrowserUiSessionState(context)
 
     init {
         engine.mediaHandler = mediaDownloader

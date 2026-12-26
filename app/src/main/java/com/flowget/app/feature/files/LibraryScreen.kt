@@ -171,6 +171,9 @@ private fun MediaLibraryTab(vm: MainViewModel, onOpenPlayerPath: (String, String
     var kind by remember { mutableStateOf("ALL") }
     var sortByTime by remember { mutableStateOf(true) }
     var onlyFavorite by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDelete by remember { mutableStateOf(false) }
 
     val filtered = remember(items, kind, sortByTime, onlyFavorite) {
         items.filter { m ->
@@ -184,22 +187,87 @@ private fun MediaLibraryTab(vm: MainViewModel, onOpenPlayerPath: (String, String
             listOf("ALL" to "全部", "VIDEO" to "视频", "AUDIO" to "音频", "IMAGE" to "图片", "DOC" to "文档").forEach { (k, label) -> SelectChip(label, kind == k) { kind = k } }
             SelectChip(if (sortByTime) "按时间 ↓" else "按名称 ↑", false) { sortByTime = !sortByTime }
             SelectChip("仅收藏", onlyFavorite) { onlyFavorite = !onlyFavorite }
+            SelectChip(if (selectionMode) "完成" else "批量管理", selectionMode) {
+                selectionMode = !selectionMode
+                if (!selectionMode) selectedIds = emptySet()
+            }
+        }
+        if (selectionMode) {
+            val allSelected = filtered.isNotEmpty() && selectedIds.size == filtered.size
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = {
+                    selectedIds = if (allSelected) emptySet() else filtered.map { it.id }.toSet()
+                }) { Text(if (allSelected) "取消全选" else "全选", fontSize = 12.sp) }
+                TextButton(onClick = { showBatchDelete = true }, enabled = selectedIds.isNotEmpty()) {
+                    Text(
+                        "删除所选 (${selectedIds.size})",
+                        fontSize = 12.sp,
+                        color = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    )
+                }
+            }
         }
         if (filtered.isEmpty()) {
             EmptyState("暂无媒体文件", "下载完成的视频、音频、图片与文档会自动归集到媒体库", action = { TextButton(onClick = { vm.toast("请先在任务页添加下载") }) { Text("去下载") } })
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filtered, key = { it.id }) { m ->
-                    MediaCard(vm, m, onOpenPlayerPath, onExport)
+                    MediaCard(
+                        vm, m, onOpenPlayerPath, onExport,
+                        selectionMode = selectionMode,
+                        selected = m.id in selectedIds,
+                        onToggleSelect = {
+                            selectedIds = if (m.id in selectedIds) selectedIds - m.id else selectedIds + m.id
+                        }
+                    )
                 }
-                item { Spacer(Modifier.height(72.dp)) }
+                item { Spacer(Modifier.height(96.dp)) }
             }
         }
+    }
+    if (showBatchDelete) {
+        val targets = filtered.filter { it.id in selectedIds }
+        ConfirmDialog(
+            title = "批量删除媒体文件",
+            message = "确定删除选中的 ${targets.size} 个文件？将同时删除本地文件，此操作不可恢复。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                showBatchDelete = false
+                selectionMode = false
+                selectedIds = emptySet()
+                scope.launch {
+                    targets.forEach { item ->
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val f = File(item.path)
+                                if (f.isDirectory) f.deleteRecursively() else if (f.exists()) f.delete()
+                            } catch (_: Throwable) { }
+                        }
+                        try { vm.db.mediaDao().deleteByPath(item.path) } catch (_: Throwable) { }
+                    }
+                    vm.toast("已删除 ${targets.size} 个文件")
+                }
+            },
+            onDismiss = { showBatchDelete = false }
+        )
     }
 }
 
 @Composable
-private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath: (String, String) -> Unit, onExport: (File) -> Unit) {
+private fun MediaCard(
+    vm: MainViewModel,
+    item: MediaItemEntity,
+    onOpenPlayerPath: (String, String) -> Unit,
+    onExport: (File) -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
@@ -222,14 +290,15 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
     val kindLabel = when (item.kind) { "VIDEO" -> "视频"; "AUDIO" -> "音频"; "IMAGE" -> "图片"; "DOC" -> "文档"; else -> item.kind }
     Surface(
         modifier = Modifier.fillMaxWidth().clickable {
-            if (item.kind == "VIDEO" || item.kind == "AUDIO") onOpenPlayerPath(item.path, item.title)
+            if (selectionMode) onToggleSelect()
+            else if (item.kind == "VIDEO" || item.kind == "AUDIO") onOpenPlayerPath(item.path, item.title)
             else if (!FileOpener.open(context, file, item.mimeType.ifBlank { null })) vm.toast("无法打开文件")
         },
-        color = MaterialTheme.colorScheme.surface,
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
         tonalElevation = 0.dp,
         shadowElevation = 1.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if ((item.kind == "VIDEO" || item.kind == "IMAGE") && file.exists()) {
@@ -271,7 +340,9 @@ private fun MediaCard(vm: MainViewModel, item: MediaItemEntity, onOpenPlayerPath
                 }
                 Text(Formatters.etaClock(item.addedAt), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Box {
+            if (selectionMode) {
+                Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+            } else Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "更多") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(if (item.kind == "IMAGE" || item.kind == "DOC") "打开" else "播放") }, onClick = {
@@ -322,6 +393,10 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     var menuTarget by remember { mutableStateOf<File?>(null) }
     var vaultMoveFile by remember { mutableStateOf<File?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(currentDir) { selectedPaths = emptySet() }
 
     fun moveFileToVault(f: File) {
         if (!f.exists() || !f.isFile) { vm.toast("文件不存在，可能已被移动"); return }
@@ -389,16 +464,44 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(currentDir.absolutePath, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    selectionMode = !selectionMode
+                    if (!selectionMode) selectedPaths = emptySet()
+                }) { Text(if (selectionMode) "完成" else "批量", fontSize = 12.sp) }
+            }
+            if (selectionMode) {
+                val allSelected = files.isNotEmpty() && selectedPaths.size == files.size
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = {
+                        selectedPaths = if (allSelected) emptySet() else files.map { it.absolutePath }.toSet()
+                    }) { Text(if (allSelected) "取消全选" else "全选", fontSize = 12.sp) }
+                    TextButton(onClick = { showBatchDelete = true }, enabled = selectedPaths.isNotEmpty()) {
+                        Text(
+                            "删除所选 (${selectedPaths.size})",
+                            fontSize = 12.sp,
+                            color = if (selectedPaths.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(6.dp))
             if (files.isEmpty()) {
                 Text("此目录为空", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
             }
             files.forEach { f ->
+                val fileSelected = f.absolutePath in selectedPaths
                 Row(
-                    Modifier.fillMaxWidth().clickable {
-                        if (f.isDirectory) currentDir = f else if (!FileOpener.open(context, f)) vm.toast("没有可用的打开方式")
-                    }.padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth()
+                        .background(if (fileSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent, RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (selectionMode) {
+                                selectedPaths = if (fileSelected) selectedPaths - f.absolutePath else selectedPaths + f.absolutePath
+                            } else if (f.isDirectory) currentDir = f else if (!FileOpener.open(context, f)) vm.toast("没有可用的打开方式")
+                        }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val fileCategory = remember(f.absolutePath, f.lastModified(), f.length()) {
@@ -437,12 +540,46 @@ private fun FilesTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { menuTarget = f }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多", modifier = Modifier.size(18.dp)) }
+                    if (selectionMode) {
+                        Checkbox(checked = fileSelected, onCheckedChange = {
+                            selectedPaths = if (fileSelected) selectedPaths - f.absolutePath else selectedPaths + f.absolutePath
+                        })
+                    } else {
+                        IconButton(onClick = { menuTarget = f }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多", modifier = Modifier.size(18.dp)) }
+                    }
                 }
                 Divider()
             }
         }
-        Spacer(Modifier.height(70.dp))
+        Spacer(Modifier.height(96.dp))
+    }
+
+    if (showBatchDelete) {
+        val targets = files.filter { it.absolutePath in selectedPaths }
+        ConfirmDialog(
+            title = "批量删除文件",
+            message = "确定删除选中的 ${targets.size} 项？文件夹会连同内部内容一起删除，此操作不可恢复。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                showBatchDelete = false
+                selectionMode = false
+                selectedPaths = emptySet()
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        targets.forEach { f ->
+                            try { if (f.isDirectory) f.deleteRecursively() else if (f.exists()) f.delete() } catch (_: Throwable) { }
+                        }
+                    }
+                    targets.forEach { f ->
+                        try { vm.db.mediaDao().deleteByPathTree(f.absolutePath) } catch (_: Throwable) { }
+                    }
+                    refreshKey++
+                    vm.toast("已删除 ${targets.size} 项")
+                }
+            },
+            onDismiss = { showBatchDelete = false }
+        )
     }
 
     if (showCleanConfirm) {
@@ -807,7 +944,7 @@ private fun VaultTab(vm: MainViewModel, onOpenPlayerPath: (String, String) -> Un
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(96.dp))
     }
 }
 
