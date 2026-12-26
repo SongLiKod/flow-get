@@ -5,6 +5,9 @@
 ### Added
 - 支持微信视频号分享链接解析：新增 `wechat_channels` 适配器，识别 `weixin.qq.com/sph/<短码>` 与 `channels.weixin.qq.com/finder-preview/pages/sph?id=<短码>`，调用公开预览接口获取文案、作者与封面；视频直链复用内置浏览器中用户自己的元宝网页登录态换取临时凭据，返回 H.264/H.265 原画质候选，未登录时展示公开元数据并提示登录元宝，不绕过平台登录。
 
+### Fixed
+- 修复豆包视频直链下载报“鉴权失败”：豆包视频 CDN 携带豆包分享页 Referer 会返回 403，下载豆包/365yg 视频时不再附带 Referer，无需配置 Cookie。
+
 ## [1.13.0] - 2026-12-26
 
 ### Added

@@ -152,7 +152,11 @@ fun ShortVideoScreen(vm: MainViewModel, initialText: String? = null, onBack: () 
                             Button(onClick = {
                                 val type = if (q.format == "m3u8" || q.url.contains(".m3u8", true)) TaskType.M3U8 else TaskType.HTTP
                                 val fileName = r.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60) + "." + q.format
-                                vm.enqueue(DownloadRequest(url = q.url, name = fileName, type = type, referer = r.sourcePageUrl, tags = "短视频")) { res ->
+                                // 豆包视频 CDN 带豆包 Referer 会返回 403（鉴权失败），下载时不能带分享页 Referer
+                                val referer = r.sourcePageUrl.takeIf {
+                                    r.platform != "豆包" && !q.url.contains("365yg.com", true)
+                                }
+                                vm.enqueue(DownloadRequest(url = q.url, name = fileName, type = type, referer = referer, tags = "短视频")) { res ->
                                     if (res is FlowResult.Success) vm.toast("已加入下载队列")
                                 }
                             }) { Text("下载", fontSize = 12.sp) }
